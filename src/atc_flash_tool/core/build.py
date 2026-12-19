@@ -27,6 +27,7 @@ from .partitions import (
     parse_partition_table,
 )
 
+ARDUINO_LIB_PROJECTS = ("arduino-lib-builder",)
 BUILD_DIR_PATTERN = re.compile(r"^[^.]+\.[^.]+\..+$")  # vendor.arch.board, e.g. esp32.esp32.esp32s3
 
 
@@ -101,7 +102,16 @@ class BuildInfo:
 
     @property
     def app_version(self) -> str | None:
-        return self.app.app_desc.version if self.app and self.app.app_desc else None
+        """Firmware version from esp_app_desc_t, or None when it only names the Arduino core.
+
+        Arduino sketches link a prebuilt esp_app_desc from arduino-lib-builder, so its
+        version field is the core library build (e.g. "idf-master-50-gac45e2d-dirty"),
+        not the sketch's version. The package step asks the user for the version instead.
+        """
+        desc = self.app.app_desc if self.app else None
+        if not desc or desc.project_name in ARDUINO_LIB_PROJECTS:
+            return None
+        return desc.version or None
 
     def file(self, role: Role) -> FlashFile | None:
         return next((f for f in self.files if f.role is role), None)
@@ -206,8 +216,15 @@ def _read_fqbn(build_dir: Path) -> Fqbn | None:
 
 
 def _board_from_dir(build_dir: Path) -> str | None:
+    """Board id from a folder named vendor.arch.board, as Arduino names it.
+
+    Renamed copies ("esp32.esp32.esp32s3-1.3.95", "esp32.esp32.esp32s31.2stable")
+    give None: their suffix cannot be told apart from the board id.
+    """
     if BUILD_DIR_PATTERN.match(build_dir.name):
-        return build_dir.name.split(".", 2)[2]
+        board = build_dir.name.split(".", 2)[2]
+        if re.fullmatch(r"[A-Za-z0-9_]+", board):
+            return board
     return None
 
 
@@ -442,8 +459,7 @@ def analyze_build(build_dir: Path) -> BuildInfo:
     if app_file:
         sketch_name = re.sub(r"\.ino\.bin$|\.bin$", "", app_file.path.name)
 
-    dir_board = _board_from_dir(build_dir)
-    if dir_board and not re.fullmatch(r"[A-Za-z0-9_]+", dir_board):
+    if BUILD_DIR_PATTERN.match(build_dir.name) and _board_from_dir(build_dir) is None:
         info(f"tên thư mục '{build_dir.name}' không phải tên Arduino tạo ra, có thể là bản sao lưu")
     if not fqbn:
         info("không có build.options.json: không kiểm tra được FlashSize, PartitionScheme, PSRAM theo FQBN")

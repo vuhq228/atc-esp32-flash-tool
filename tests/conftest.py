@@ -23,7 +23,15 @@ DROM_ADDR = {"esp32": 0x3F400020, "esp32s3": 0x3C000020, "esp32c3": 0x3C000020}
 SIZE_CODES = {"4MB": 0x2, "8MB": 0x3, "16MB": 0x4}
 
 
-def make_image(chip: str, path: Path, *, flash_size="4MB", app_version: str | None = None, pad_to: int = 0) -> None:
+def make_image(
+    chip: str,
+    path: Path,
+    *,
+    flash_size="4MB",
+    app_version: str | None = None,
+    pad_to: int = 0,
+    project: str = "ATC_HASS_FW",
+) -> None:
     img = IMAGE_CLASSES[chip]()
     img.flash_mode = 2  # dio
     img.flash_size_freq = (SIZE_CODES[flash_size] << 4) | 0xF  # 80m
@@ -33,7 +41,7 @@ def make_image(chip: str, path: Path, *, flash_size="4MB", app_version: str | No
         payload = (
             struct.pack("<IIII", 0xABCD5432, 0, 0, 0)
             + app_version.encode().ljust(32, b"\0")
-            + b"ATC_HASS_FW".ljust(32, b"\0")
+            + project.encode().ljust(32, b"\0")
             + b"10:00:00".ljust(16, b"\0")
             + b"Dec 19 2026".ljust(16, b"\0")
             + b"v5.5.1".ljust(32, b"\0")

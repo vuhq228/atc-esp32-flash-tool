@@ -71,6 +71,8 @@ def print_build(b: BuildInfo, out=None) -> None:
         w(f"  PSRAM       : {b.psram}\n")
     if b.app_version:
         w(f"  Phiên bản app: {b.app_version}\n")
+    elif b.app and b.app.app_desc:
+        w(f"  Core Arduino : {b.app.app_desc.version} (IDF {b.app.app_desc.idf_version})\n")
     w("  File nạp:\n")
     for f in b.files:
         w(f"    0x{f.offset:06X}  {f.role.value:<10}  {f.path.name}\n")

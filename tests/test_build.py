@@ -213,3 +213,23 @@ def test_folder_name_chip_mismatch_is_warning_only(build_factory):
     b = analyze_build(d)
     assert b.ok, b.issues
     assert b.chip_name == "ESP32-S3"
+
+
+def test_arduino_lib_builder_version_is_not_app_version(build_factory):
+    from .conftest import make_image
+
+    d = build_factory()
+    make_image(
+        "esp32", d / "ATC_HASS_FW.ino.bin", app_version="idf-master-50-gac45e2d-dirty", project="arduino-lib-builder"
+    )
+    b = analyze_build(d)
+    assert b.app_version is None
+    assert b.app.app_desc.version == "idf-master-50-gac45e2d-dirty"
+
+
+def test_renamed_copy_has_no_board_id(build_factory):
+    d = build_factory(board="esp32s3", chip="esp32s3", folder="esp32.esp32.esp32s3,1,0released", build_options=False)
+    b = analyze_build(d)
+    assert b.board_id is None
+    assert b.chip_name == "ESP32-S3"
+    assert messages(b, Level.WARNING) == [w for w in messages(b, Level.WARNING) if "flash_args" in w]
