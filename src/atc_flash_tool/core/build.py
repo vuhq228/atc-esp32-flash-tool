@@ -87,6 +87,11 @@ class BuildInfo:
     issues: list[Issue] = field(default_factory=list)
 
     @property
+    def is_renamed_copy(self) -> bool:
+        """Folder renamed by hand (esp32.esp32.esp32s3-1.3.95): a saved copy, not the current build."""
+        return bool(BUILD_DIR_PATTERN.match(self.build_dir.name)) and _board_from_dir(self.build_dir) is None
+
+    @property
     def ok(self) -> bool:
         return not any(i.level is Level.ERROR for i in self.issues)
 
