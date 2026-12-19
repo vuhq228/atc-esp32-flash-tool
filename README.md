@@ -60,7 +60,8 @@ pytest
 Lệnh `package` tạo thư mục `<tên>-<phiên bản>\` gồm `manifest.json` và một thư mục con cho mỗi dòng chip (`esp32\`, `esp32s3\`...). Mỗi thư mục con có file `<tên>-<phiên bản>-<chip>-<dung lượng>-full.bin` (ảnh đủ flash, dùng cho chế độ Erase và Flash) và thư mục `parts\` (từng vùng, dùng cho chế độ Flash giữ NVS). Tùy chọn:
 
 - `--psram none|required`: bắt buộc khi bản build không có `build.options.json` (Arduino IDE 2 mới không xuất file này).
-- `--no-fs`: không tạo ảnh LittleFS từ thư mục `data\` của sketch.
+- `--no-fs`: không tạo ảnh LittleFS từ thư mục `data\` của sketch. File sao lưu (`*.bak`, `*.orig`, `*.tmp`...) trong `data\` luôn bị bỏ qua.
+- `--keep-fs`: chế độ Flash giữ NVS giữ cả phân vùng hệ tệp. Mặc định phân vùng này được ghi lại để mạch có giao diện web mới, dữ liệu firmware lưu trong đó sẽ mất.
 - `--nvs-csv file.csv`: nạp sẵn NVS từ file CSV theo định dạng của ESP-IDF (chỉ ghi ở chế độ Erase và Flash).
 - `--build <thư mục>`: chọn bản build cụ thể. Mặc định công cụ bỏ qua các thư mục build đã đổi tên (bản sao lưu).
 

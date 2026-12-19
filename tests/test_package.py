@@ -48,7 +48,7 @@ def test_package_esp32_with_littlefs(tmp_path, build_factory):
     tgt = m["targets"][0]
     assert tgt["chip"] == "ESP32"
     assert tgt["psram"] == "none"  # FQBN without a PSRAM option
-    assert tgt["preserveOnUpdate"] == ["nvs", "spiffs"]
+    assert tgt["preserveOnUpdate"] == ["nvs"]  # filesystem rewritten by default
     assert tgt["minFlashSize"] == 4 << 20
     assert tgt["flash"] == {"mode": "dio", "freq": "80m", "size": "4MB"}
     assert verify_package(m) == []
@@ -201,10 +201,10 @@ def test_backup_files_left_out_of_littlefs(tmp_path, build_factory):
     assert any("index.html.bak" in n for n in t.notes)
 
 
-def test_update_fs_option(tmp_path, build_factory):
+def test_keep_fs_option(tmp_path, build_factory):
     b = analyze_build(build_factory(data_dir=True))
-    res = build_package([b], tmp_path / "out", opts(keep_filesystem_on_update=False))
-    assert load_manifest(res.root)["targets"][0]["preserveOnUpdate"] == ["nvs"]
+    res = build_package([b], tmp_path / "out", opts(keep_filesystem_on_update=True))
+    assert load_manifest(res.root)["targets"][0]["preserveOnUpdate"] == ["nvs", "spiffs"]
 
 
 def test_existing_package_folder_hint(tmp_path, build_factory):

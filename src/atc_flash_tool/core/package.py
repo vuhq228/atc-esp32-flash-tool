@@ -58,7 +58,8 @@ class PackageOptions:
     filesystem: bool = True  # build LittleFS from <sketch>/data when there is a partition for it
     nvs_csv: Path | None = None  # preloaded NVS, written only by "Erase + Flash"
     mklittlefs: Path | list[str] | None = None  # None = find it in Arduino15
-    keep_filesystem_on_update: bool = True  # "Flash, keep NVS" mode also keeps spiffs/littlefs/fat
+    # "Flash, keep NVS" mode: False rewrites spiffs/littlefs/fat (new web UI), True keeps them too
+    keep_filesystem_on_update: bool = False
     exclude: tuple[str, ...] = DEFAULT_EXCLUDES  # files in data/ left out of the LittleFS image
 
 
