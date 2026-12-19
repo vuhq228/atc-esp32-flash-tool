@@ -199,6 +199,7 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.flash_tab)
 
     def open_settings(self) -> None:
+        self.flash_tab.auto_run_off()  # new VID:PID list would look like boards just plugged in
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
             if dlg._reset:
@@ -206,6 +207,7 @@ class MainWindow(QMainWindow):
                 for s in self.flash_tab.model.stations:
                     s.number = self.flash_tab.registry.station_for(s.key)
                 self.flash_tab.model.set_stations(sorted(self.flash_tab.model.stations, key=lambda s: s.number))
+            self.flash_tab.set_log_folder(self.settings.log_folder())
             self.flash_tab.scan()
             self.settings.save()
 
@@ -221,6 +223,14 @@ class MainWindow(QMainWindow):
         self.package_tab.wait_idle()
         self.flash_tab.stop_scanning()
         self.flash_tab.auto_run_off()
+        if not self.flash_tab.flush_rows():
+            saved = self.flash_tab.save_unsaved_elsewhere()
+            QMessageBox.warning(
+                self,
+                APP_NAME,
+                "File kết quả vẫn đang bị khóa (mở trong Excel?), các dòng chưa ghi được "
+                + (f"đã lưu riêng vào:\n{saved}" if saved else "KHÔNG lưu được; hãy chụp lại bảng trước khi đóng."),
+            )
         try:
             self.settings.save()
         except OSError:

@@ -34,7 +34,7 @@ from ..core.chips import format_size
 from ..core.package import PackageError, load_manifest, verify_package
 from ..core.worker import MODE_LABEL, Job, Mode
 from .ports import PortInfo, StationRegistry, filter_ports, list_ports, usb_chip_name
-from .results import ResultLog, done_macs, export_xlsx, result_row
+from .results import ResultLog, done_macs, export_xlsx, package_label, result_row, write_rows
 from .runner import WorkerProcess, output_path
 from .settings import Settings
 from .station import MAX_LOG_LINES, StationState, Status
@@ -248,8 +248,12 @@ class FlashTab(QWidget):
         self.session_err = 0
         self.session_skipped = 0
         self.result_log = ResultLog(settings.log_folder(), time.time())
-        self._unsaved_rows: list[dict[str, str]] = []  # CSV locked (open in Excel): retried on the next result
+        self._rows: list[dict[str, str]] = []  # every row of the session (Excel export)
+        self._unsaved_rows: list[dict[str, str]] = []  # CSV locked (open in Excel): retried every few seconds
         self._csv_error = ""
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setInterval(5000)
+        self._retry_timer.timeout.connect(self.flush_rows)
         self.auto_run = False
         self._skip_macs: frozenset[str] = frozenset()
         self._dirty: set[int] = set()
@@ -475,9 +479,9 @@ class FlashTab(QWidget):
             if s.key not in by_key:
                 if s.busy:
                     pass  # native USB re-enumerates while resetting; keep the job going
-                elif s.state.status is Status.IDLE:
+                elif s.state.status is Status.IDLE and not s.connected and now - (s.gone_since or now) >= REPLUG_S:
                     changed = True
-                    continue  # nothing to show: drop the row
+                    continue  # unplugged for good, nothing to show: drop the row
                 elif s.connected:
                     s.connected = False
                     s.checked = False
@@ -551,7 +555,7 @@ class FlashTab(QWidget):
         stamp = time.strftime("%Y%m%d-%H%M%S")
         self._skip_macs = frozenset()
         if self.settings.skip_done and mode in NEEDS_PACKAGE:
-            self._skip_macs = frozenset(done_macs(self.settings.log_folder()))
+            self._skip_macs = frozenset(done_macs(self.result_log.folder, package_label(self.manifest)))
         for s in stations:
             s.state.status = Status.QUEUED
             s.state.message = ""
@@ -640,7 +644,14 @@ class FlashTab(QWidget):
         self._pump()
 
     def _record(self, row: dict[str, str]) -> None:
+        self._rows.append(row)
         self._unsaved_rows.append(row)
+        self.flush_rows()
+
+    def flush_rows(self) -> bool:
+        """Write rows the CSV could not take yet. True when nothing is left unsaved."""
+        if not self._unsaved_rows:
+            return True
         try:
             for r in list(self._unsaved_rows):
                 self.result_log.append(r)
@@ -650,9 +661,34 @@ class FlashTab(QWidget):
             self._csv_error = (
                 f"Không ghi được file kết quả ({e.strerror or e}); đóng file trong Excel, công cụ sẽ ghi bù"
             )
+            if not self._retry_timer.isActive():
+                self._retry_timer.start()
+        else:
+            self._retry_timer.stop()
+        self._update_counts()
+        return not self._unsaved_rows
+
+    def save_unsaved_elsewhere(self) -> Path | None:
+        """On exit with the CSV still locked: put the missing rows in a file beside it."""
+        if not self._unsaved_rows:
+            return None
+        path = self.result_log.path.with_name(f"{self.result_log.path.stem}_ghi-bu_{time.strftime('%H%M%S')}.csv")
+        try:
+            write_rows(self._unsaved_rows, path)
+        except OSError:
+            return None
+        self._unsaved_rows.clear()
+        return path
+
+    def set_log_folder(self, folder: Path) -> None:
+        """Settings changed the results folder: next rows go to a new session file there."""
+        if folder != self.result_log.folder:
+            self.flush_rows()
+            self.result_log = ResultLog(folder, time.time())
+            self._update_counts()
 
     def session_rows(self) -> list[dict[str, str]]:
-        return self.result_log.rows() + self._unsaved_rows
+        return list(self._rows)
 
     def export_excel(self) -> Path | None:
         rows = self.session_rows()
@@ -722,8 +758,9 @@ class FlashTab(QWidget):
         for b in self.mode_group.buttons():
             b.setEnabled(not frozen)
         self.chk_skip.setEnabled(not self.settings.locked)
-        self.chk_all_ports.setEnabled(not self.settings.locked)
-        self.lock_label.setText("🔒 Cấu hình đã khóa" if self.settings.locked else "")
+        # showing more ports while auto-run is on would run them as if just plugged in
+        self.chk_all_ports.setEnabled(not frozen)
+        self.lock_label.setText("<b style='color:#b00020'>Cấu hình đã khóa</b>" if self.settings.locked else "")
 
     @staticmethod
     def _rename_dump(s: Station, res: dict) -> None:

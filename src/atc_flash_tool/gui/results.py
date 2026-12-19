@@ -83,7 +83,7 @@ def result_row(
         "psram": chip.get("psram") or ("" if not chip else "không" if chip.get("psram_detectable") else "?"),
         "bao_mat": security,
         "che_do": MODE_LABEL[mode],
-        "goi": f"{package.get('name', '')} {package.get('version', '')}".strip() if package else "",
+        "goi": package_label(package),
         "firmware": result.get("firmware") or "",
         "sha256": result.get("sha256") or "",
         "ket_qua": status,
@@ -124,6 +124,14 @@ class ResultLog:
         return read_rows(self.path)
 
 
+def write_rows(rows: list[dict[str, str]], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=KEYS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
 def read_rows(path: Path) -> list[dict[str, str]]:
     if not path.exists():
         return []
@@ -131,13 +139,25 @@ def read_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def done_macs(folder: Path) -> set[str]:
-    """MACs written OK in any results file of the folder (for “Bỏ qua board đã nạp”)."""
+def package_label(package: dict | None) -> str:
+    return f"{package.get('name', '')} {package.get('version', '')}".strip() if package else ""
+
+
+def done_macs(folder: Path, package: str) -> set[str]:
+    """MACs written OK with this package (name and version) in any results file of the folder.
+
+    For “Bỏ qua board đã nạp”: a board done with version 1.0 is not skipped when writing 2.0.
+    """
     macs: set[str] = set()
     for path in sorted(folder.glob("*.csv")):
         try:
             for row in read_rows(path):
-                if row.get("ket_qua") == RESULT_OK and row.get("mac") and row.get("che_do") in WRITE_LABELS:
+                if (
+                    row.get("ket_qua") == RESULT_OK
+                    and row.get("mac")
+                    and row.get("che_do") in WRITE_LABELS
+                    and row.get("goi") == package
+                ):
                     macs.add(row["mac"].upper())
         except (OSError, csv.Error, UnicodeDecodeError):
             continue

@@ -80,7 +80,7 @@ def _window(qtbot, ports, settings=None):
     return win
 
 
-def test_ports_become_stations_by_usb_position(qtbot):
+def test_ports_become_stations_by_usb_position(qtbot, monkeypatch):
     ports = Ports(_p("COM7", "1-1"), _p("COM44", "1-2"), _p("COM3", "1-3", vid=0x8087, pid=0x0001))
     win = _window(qtbot, ports)
     tab = win.flash_tab
@@ -90,8 +90,11 @@ def test_ports_become_stations_by_usb_position(qtbot):
     ports.ports[1] = _p("COM45", "1-2", 0x303A, 0x1001)
     tab.scan()
     assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (2, "COM45")]
-    # unplugged idle board: row disappears; plugged into a new socket: next number
+    # unplugged idle board: row greyed, then gone after REPLUG_S; new socket: next number
     ports.ports = [_p("COM7", "1-1"), _p("COM9", "1-4")]
+    tab.scan()
+    assert not tab.model.stations[1].connected
+    monkeypatch.setattr(flash_tab_mod.time, "monotonic", lambda: 1e9)
     tab.scan()
     assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (3, "COM9")]
     assert win.settings.stations == {"loc:1-1": 1, "loc:1-2": 2, "loc:1-4": 3}
@@ -380,3 +383,44 @@ def test_lock_configuration_with_password(qtbot, monkeypatch):
     assert win.settings.locked
     win.toggle_lock()
     assert not win.settings.locked and win.package_tab.isEnabled() and win.flash_tab.btn_pkg.isEnabled()
+
+
+def test_auto_run_ignores_blink_of_idle_board_and_show_all_is_locked(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(flash_tab_mod.time, "monotonic", lambda: clock["t"])
+    ports = Ports(_p("COM7", "1-1"))
+    win = _window(qtbot, ports)
+    tab = win.flash_tab
+    _mode(tab, Mode.INFO)
+    tab.chk_auto.setChecked(True)
+    assert not tab.chk_all_ports.isEnabled()
+    ports.ports = []
+    tab.scan()
+    clock["t"] += 0.3
+    ports.ports = [_p("COM7", "1-1")]
+    tab.scan()
+    assert not tab.busy and tab.model.stations[0].state.status is Status.IDLE
+
+
+def test_unsaved_rows_saved_beside_csv_on_exit(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    win = _window(qtbot, Ports(_p("COM7", "1-1")))
+    tab = win.flash_tab
+    _mode(tab, Mode.INFO)
+
+    def locked(row):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(tab.result_log, "append", locked)
+    tab._check_all(True)
+    tab.start_checked()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=20000)
+    assert not tab.flush_rows() and tab._retry_timer.isActive() and "Không ghi được" in win.status.text()
+    saved = tab.save_unsaved_elsewhere()
+    from atc_flash_tool.gui.results import read_rows
+
+    assert saved and len(read_rows(saved)) == 1 and tab.flush_rows()
+    assert len(tab.session_rows()) == 1

@@ -53,7 +53,8 @@ def test_done_macs_only_ok_writes(tmp_path):
         result_row(station=1, port="C", usb_chip="", mode=Mode.INFO, result={"ok": True, "chip": info}, package=None)
     )
     log.append(_row(ok=False, chip=dict(CHIP, mac="11:22:33:44:55:66")))
-    assert done_macs(tmp_path) == {"E4:65:B8:50:F2:9C"}
+    assert done_macs(tmp_path, "ATC 2.1.4") == {"E4:65:B8:50:F2:9C"}
+    assert done_macs(tmp_path, "ATC 2.2.0") == set()  # a new version is written again
 
 
 def test_export_xlsx(tmp_path):
