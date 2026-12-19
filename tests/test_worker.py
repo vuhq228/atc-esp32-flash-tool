@@ -379,3 +379,23 @@ def test_update_skips_erasing_blank_regions(tmp_path):
     assert result.ok, result.error
     assert "erase_region" not in dev.calls  # LittleFS tail is already blank after the first flash
     assert any(e["event"] == "note" and "trống sẵn" in e["text"] for e in events)
+
+
+def test_update_erases_only_dirty_blocks_of_blank_regions(tmp_path):
+    pkg = _s3_pkg(tmp_path, "a", "1.0")
+    dev = FakeDevice(chip_info())
+    run(Job(port="COM44", mode=Mode.FLASH, package=pkg.root), dev)
+    _, events = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
+    stage = next(e for e in events if e["event"] == "stage" and e["stage"] == "erase")
+    region = max(stage["regions"], key=lambda r: r["size"])
+    assert region["size"] > 4 * 0x10000
+    # The firmware wrote into one 64 KB block of the blank filesystem tail at run time.
+    dirty = (region["offset"] + 2 * 0x10000) & ~0xFFFF
+    dev.flash[dirty + 0x100 : dirty + 0x108] = b"RUNTIME!"
+    erased = []
+    real_erase = dev.erase_region
+    dev.erase_region = lambda off, size: (erased.append((off, size)), real_erase(off, size))
+    result, _ = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
+    assert result.ok, result.error
+    assert erased == [(dirty, 0x10000)]
+    assert bytes(dev.flash[dirty : dirty + 0x10000]) == b"\xff" * 0x10000

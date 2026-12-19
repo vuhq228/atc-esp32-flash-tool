@@ -320,6 +320,35 @@ def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
         )
 
 
+ERASE_CHECK_BLOCK = 0x10000
+
+
+def _blank_blocks(dev: Device, offset: int, size: int) -> list[tuple[int, int, bool]]:
+    """Split a region into runs of blank / non-blank 64 KB blocks, merging neighbours."""
+    runs: list[tuple[int, int, bool]] = []
+    pos = offset
+    end = offset + size
+    while pos < end:
+        n = min(ERASE_CHECK_BLOCK - pos % ERASE_CHECK_BLOCK, end - pos)
+        blank = dev.md5(pos, n).lower() == _blank_md5(n)
+        if runs and runs[-1][2] == blank:
+            start, length, _ = runs[-1]
+            runs[-1] = (start, length + n, blank)
+        else:
+            runs.append((pos, n, blank))
+        pos += n
+    return runs
+
+
+_BLANK_MD5: dict[int, str] = {}
+
+
+def _blank_md5(n: int) -> str:
+    if n not in _BLANK_MD5:
+        _BLANK_MD5[n] = hashlib.md5(b"\xff" * n).hexdigest()
+    return _BLANK_MD5[n]
+
+
 def _align_up(n: int) -> int:
     return (n + SECTOR - 1) // SECTOR * SECTOR
 
@@ -401,12 +430,15 @@ def _flash_keep(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
         emit({"event": "stage", "stage": "erase", "regions": [{"offset": o, "size": n} for o, n in erases]})
         skipped_blank = 0
         for off, size in erases:
-            # A board updated before with the same layout is often blank there already:
-            # checking an MD5 on the chip takes far less time than erasing.
-            if dev.md5(off, size).lower() == hashlib.md5(b"\xff" * size).hexdigest():
-                skipped_blank += size
-                continue
-            dev.erase_region(off, size)
+            # A board updated before with the same layout is mostly blank there already,
+            # and checking an MD5 on the chip is far faster than erasing. The firmware may
+            # have written a few blocks at run time, so check block by block and erase
+            # only the runs of blocks that are not blank.
+            for blk_off, blk_size, blank in _blank_blocks(dev, off, size):
+                if blank:
+                    skipped_blank += blk_size
+                else:
+                    dev.erase_region(blk_off, blk_size)
         if skipped_blank:
             emit({"event": "note", "text": f"{skipped_blank // 1024} KB đã trống sẵn, không cần xóa"})
     emit(
