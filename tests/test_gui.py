@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("pytestqt")
 pytest.importorskip("PySide6.QtWidgets")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
 from atc_flash_tool.core.worker import Job, Mode
@@ -426,3 +428,83 @@ def test_unsaved_rows_saved_beside_csv_on_exit(qtbot, monkeypatch):
 
     assert saved and len(read_rows(saved)) == 1 and tab.flush_rows()
     assert len(tab.session_rows()) == 1
+
+
+class FakeComBackend:
+    def __init__(self):
+        from atc_flash_tool.core.comports import parse_device
+
+        def raw(iid, present, port):
+            return {
+                "InstanceId": iid,
+                "FriendlyName": f"CH343 ({port})",
+                "Present": present,
+                "HardwareIds": ["USB\\VID_1A86&PID_55D3&REV_0445"],
+                "PortName": port,
+            }
+
+        self.devices = [
+            parse_device(raw("USB\\VID_1A86&PID_55D3\\A1", True, "COM44")),
+            parse_device(raw("USB\\VID_1A86&PID_55D3\\A2", False, "COM12")),
+            parse_device(
+                {"InstanceId": "BTHENUM\\X\\1", "FriendlyName": "BT (COM20)", "Present": False, "PortName": "COM20"}
+            ),
+        ]
+        self.pins = set()
+        self.calls = []
+
+    def load(self):
+        return list(self.devices), {12, 20, 44}, set(self.pins)
+
+    def backup_comdb(self, path):
+        path.write_text("reg", encoding="utf-8")
+        return True
+
+    def run_elevated(self, args):
+        self.calls.append(args)
+        out = Path(args[args.index("--result") + 1])
+        if args[0] == "com-clean":
+            ids = Path(args[args.index("--ids-file") + 1]).read_text(encoding="utf-8").splitlines()
+            self.devices = [d for d in self.devices if d.instance_id not in ids]
+            out.write_text(json.dumps([{"instance_id": i, "ok": True, "port": "COM12"} for i in ids]), encoding="utf-8")
+        else:
+            adds = [args[i + 1] for i, a in enumerate(args) if a == "--add"]
+            self.pins |= set(adds)
+            out.write_text(json.dumps([{"usb_id": a, "action": "pin", "ok": True} for a in adds]), encoding="utf-8")
+        return 0
+
+
+def test_com_dialog_clean_and_pin(qtbot, monkeypatch, tmp_path):
+    from atc_flash_tool.gui.com_dialog import ComPortsDialog
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    backend = FakeComBackend()
+    settings = Settings(log_dir=str(tmp_path / "logs"))
+    reason = {"v": None}
+    dlg = ComPortsDialog(settings, lambda: reason["v"], backend=backend)
+    qtbot.addWidget(dlg)
+    dlg.reload()
+    qtbot.waitUntil(lambda: dlg.hidden_table.rowCount() == 2, timeout=5000)
+    assert "3 cổng: 1 đang cắm, 2 ẩn" in dlg.summary.text()
+    assert [d.port for d in dlg.ticked_hidden()] == ["COM12"]  # Bluetooth listed but not ticked
+
+    reason["v"] = "Đang nạp board"
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    dlg.clean()
+    assert warned == ["Đang nạp board"] and backend.calls == []
+    reason["v"] = None
+
+    dlg.clean()
+    qtbot.waitUntil(lambda: dlg.hidden_table.rowCount() == 1 and dlg.btn_clean.isEnabled(), timeout=5000)
+    dlg.wait_idle()
+    assert backend.calls[0][0] == "com-clean" and "Đã gỡ 1 cổng" in dlg.log.toPlainText()
+    assert list((tmp_path / "logs" / "com").glob("*_truoc-khi-don.csv"))
+
+    assert dlg.pin_table.rowCount() == 1
+    dlg.pin_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    dlg.pin(True)
+    qtbot.waitUntil(lambda: "1A86:55D3" in backend.pins and dlg.btn_pin.isEnabled(), timeout=5000)
+    qtbot.waitUntil(lambda: dlg.pin_table.item(0, 3).text() == "Đã cố định", timeout=5000)
+    dlg.wait_idle()
+    assert settings.pinned_by_tool == ["1A86:55D3"]

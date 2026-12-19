@@ -47,6 +47,8 @@ class Settings:
     lock_salt: str = ""
     lock_hash: str = ""
     locked: bool = False
+    # chip types ("VVVV:PPPP") this tool pinned with IgnoreHWSerNum; only these can be unpinned here
+    pinned_by_tool: list[str] = field(default_factory=list)
     # per sketch folder: {"name", "psram", "keep_fs"} used last time
     package_presets: dict[str, dict] = field(default_factory=dict)
 
