@@ -60,6 +60,11 @@ class FakeDevice:
         self.calls.append("erase")
         self.flash[:] = b"\xff" * len(self.flash)
 
+    def erase_region(self, offset, size):
+        assert offset % 0x1000 == 0 and size % 0x1000 == 0
+        self.calls.append("erase_region")
+        self.flash[offset : offset + size] = b"\xff" * size
+
     def write(self, regions):
         self.calls.append("write")
         if self.fail_writes:
@@ -257,3 +262,140 @@ def test_read_detects_swapped_board(tmp_path):
     result, _ = run(Job(port="COM7", mode=Mode.READ, output=tmp_path / "d.bin"), dev)
     assert not result.ok
     assert "bị thay" in result.error
+
+
+# ---------------------------------------------------------------- Flash giữ NVS
+
+
+def _s3_pkg(tmp_path, name, version, table="partitions_default_8MB.bin", **opts):
+    from .conftest import make_build, make_image
+
+    d = make_build(
+        tmp_path / name,
+        board="esp32s3",
+        chip="esp32s3",
+        flash_size="16MB",
+        table=table,
+        build_options=False,
+        data_dir=True,
+    )
+    make_image("esp32s3", d / "ATC_HASS_FW.ino.bin", flash_size="16MB", app_version=version)
+    (d.parent.parent / "data" / "index.html").write_text(f"<h1>ATC {version}</h1>")
+    return build_package(
+        [analyze_build(d)],
+        tmp_path / "pkg",
+        PackageOptions(version=version, psram="required", mklittlefs=FAKE_MK, **opts),
+    )
+
+
+def _field_data(dev):
+    """What a running firmware writes: NVS entries, files in LittleFS, otadata after an OTA to app1."""
+    dev.flash[0x9000:0x9010] = b"NVS-WIFI-SECRET!"
+    dev.flash[0x670000 + 0x100000 : 0x670000 + 0x100008] = b"USERFILE"
+    dev.flash[0xE000:0xE004] = b"\x02\x00\x00\x00"
+
+
+def test_update_keeps_nvs_rewrites_app_fs_and_otadata(tmp_path):
+    old = _s3_pkg(tmp_path, "a", "1.0")
+    new = _s3_pkg(tmp_path, "b", "2.0")
+    dev = FakeDevice(chip_info())
+    assert run(Job(port="COM44", mode=Mode.FLASH, package=old.root), dev)[0].ok
+    _field_data(dev)
+
+    result, events = run(Job(port="COM44", mode=Mode.UPDATE, package=new.root), dev)
+    assert result.ok, result.error
+    new_full = new.targets[0].full_file.read_bytes()
+    assert bytes(dev.flash[0x9000:0x9010]) == b"NVS-WIFI-SECRET!"  # NVS kept
+    assert bytes(dev.flash[0x10000 : 0x10000 + 0x200]) == new_full[0x10000 : 0x10000 + 0x200]  # new app
+    assert bytes(dev.flash[0xE000:0x10000]) == new_full[0xE000:0x10000]  # otadata reset to app0
+    assert bytes(dev.flash[0x670000:0x670010]).startswith(b"LFS!")
+    assert b"ATC 2.0" in bytes(dev.flash[0x670000:0x670100])  # new web UI (default: rewrite FS)
+    assert "erase" not in dev.calls[dev.calls.index("connect", 1) :]
+    assert [e["stage"] for e in events if e["event"] == "stage"] == [
+        "connect",
+        "info",
+        "check_table",
+        "erase",
+        "write",
+        "verify",
+        "reset",
+    ]
+    assert any(e["event"] == "note" and "nvs" in e["text"] for e in events)
+    assert result.written_bytes < 0x200000  # blank part of the 1.5 MB LittleFS image erased, not written
+
+
+def test_update_with_keep_fs(tmp_path):
+    old = _s3_pkg(tmp_path, "a", "1.0")
+    new = _s3_pkg(tmp_path, "b", "2.0", keep_filesystem_on_update=True)
+    dev = FakeDevice(chip_info())
+    run(Job(port="COM44", mode=Mode.FLASH, package=old.root), dev)
+    _field_data(dev)
+    result, _ = run(Job(port="COM44", mode=Mode.UPDATE, package=new.root), dev)
+    assert result.ok, result.error
+    assert bytes(dev.flash[0x670000 + 0x100000 : 0x670000 + 0x100008]) == b"USERFILE"
+    assert b"ATC 1.0" in bytes(dev.flash[0x670000:0x670100])  # old web UI kept
+
+
+def test_update_refuses_other_partition_table(tmp_path):
+    old = _s3_pkg(tmp_path, "a", "1.0", table="partitions_default_4MB.bin")
+    new = _s3_pkg(tmp_path, "b", "2.0")
+    dev = FakeDevice(chip_info())
+    run(Job(port="COM44", mode=Mode.FLASH, package=old.root), dev)
+    before = bytes(dev.flash)
+    result, _ = run(Job(port="COM44", mode=Mode.UPDATE, package=new.root), dev)
+    assert not result.ok
+    assert "bảng phân vùng trên chip khác gói" in result.error
+    assert "Erase và Flash" in result.hint
+    assert bytes(dev.flash) == before  # nothing written
+
+
+def test_update_refuses_blank_chip(tmp_path):
+    new = _s3_pkg(tmp_path, "b", "2.0")
+    dev = FakeDevice(chip_info())
+    dev.erase_all()
+    result, _ = run(Job(port="COM44", mode=Mode.UPDATE, package=new.root), dev)
+    assert not result.ok and "chưa có firmware" in result.error
+
+
+def test_update_never_writes_preloaded_nvs(tmp_path):
+    csv = tmp_path / "nvs.csv"
+    csv.write_text("key,type,encoding,value\natc,namespace,,\nserial,data,string,FACTORY\n")
+    pkg = _s3_pkg(tmp_path, "a", "1.0", nvs_csv=csv)
+    dev = FakeDevice(chip_info())
+    run(Job(port="COM44", mode=Mode.FLASH, package=pkg.root), dev)
+    assert b"FACTORY" in bytes(dev.flash[0x9000:0xE000])
+    _field_data(dev)
+    result, _ = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
+    assert result.ok, result.error
+    assert bytes(dev.flash[0x9000:0x9010]) == b"NVS-WIFI-SECRET!"
+
+
+def test_update_skips_erasing_blank_regions(tmp_path):
+    pkg = _s3_pkg(tmp_path, "a", "1.0")
+    dev = FakeDevice(chip_info())
+    run(Job(port="COM44", mode=Mode.FLASH, package=pkg.root), dev)
+    dev.calls.clear()
+    result, events = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
+    assert result.ok, result.error
+    assert "erase_region" not in dev.calls  # LittleFS tail is already blank after the first flash
+    assert any(e["event"] == "note" and "trống sẵn" in e["text"] for e in events)
+
+
+def test_update_erases_only_dirty_blocks_of_blank_regions(tmp_path):
+    pkg = _s3_pkg(tmp_path, "a", "1.0")
+    dev = FakeDevice(chip_info())
+    run(Job(port="COM44", mode=Mode.FLASH, package=pkg.root), dev)
+    _, events = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
+    stage = next(e for e in events if e["event"] == "stage" and e["stage"] == "erase")
+    region = max(stage["regions"], key=lambda r: r["size"])
+    assert region["size"] > 4 * 0x10000
+    # The firmware wrote into one 64 KB block of the blank filesystem tail at run time.
+    dirty = (region["offset"] + 2 * 0x10000) & ~0xFFFF
+    dev.flash[dirty + 0x100 : dirty + 0x108] = b"RUNTIME!"
+    erased = []
+    real_erase = dev.erase_region
+    dev.erase_region = lambda off, size: (erased.append((off, size)), real_erase(off, size))
+    result, _ = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
+    assert result.ok, result.error
+    assert erased == [(dirty, 0x10000)]
+    assert bytes(dev.flash[dirty : dirty + 0x10000]) == b"\xff" * 0x10000

@@ -7,7 +7,8 @@ which the command line turns into one JSON object per line on stdout:
     {"event": "stage", "stage": "connect", "attempt": 1, "baud": 921600}
     {"event": "chip", ...ChipInfo...}
     {"event": "progress", "stage": "write", "percent": 42}
-    {"event": "log", "text": "..."}
+    {"event": "log", "text": "..."}        (esptool output)
+    {"event": "note", "text": "..."}       (worker message worth showing to the operator)
     {"event": "result", "ok": true, ...}
 
 Every job ends with exactly one "result" event.
@@ -25,6 +26,7 @@ from pathlib import Path
 from .chips import format_size, normalize_chip_name
 from .device import ChipInfo, Device
 from .package import PackageError, load_manifest, verify_package
+from .partitions import MAX_TABLE_SIZE, PartitionTable, PartitionTableError, parse_partition_table
 
 Emit = Callable[[dict], None]
 
@@ -36,6 +38,7 @@ class Mode(StrEnum):
     INFO = "info"  # Chỉ đọc thông tin
     ERASE = "erase"  # Chỉ Erase
     FLASH = "flash"  # Erase và Flash (full.bin)
+    UPDATE = "update"  # Flash giữ NVS (parts/, bỏ vùng preserveOnUpdate)
     READ = "read"  # Đọc full flash ra file
 
 
@@ -43,6 +46,7 @@ MODE_LABEL = {
     Mode.INFO: "Chỉ đọc thông tin",
     Mode.ERASE: "Chỉ Erase",
     Mode.FLASH: "Erase và Flash",
+    Mode.UPDATE: "Flash giữ NVS",
     Mode.READ: "Đọc full flash",
 }
 
@@ -208,7 +212,7 @@ def _connect(job: Job, device_factory: Callable[[], Device], emit: Emit, baud: i
 
 
 def _run(job: Job, device_factory: Callable[[], Device], emit: Emit, result: JobResult) -> None:
-    manifest = _load_package(job) if job.mode is Mode.FLASH else None
+    manifest = _load_package(job) if job.mode in (Mode.FLASH, Mode.UPDATE) else None
     if job.mode is Mode.READ and job.output is None:
         raise JobError("chưa chọn file lưu bản đọc flash")
 
@@ -230,6 +234,8 @@ def _run(job: Job, device_factory: Callable[[], Device], emit: Emit, result: Job
                 dev.erase_all()
             elif job.mode is Mode.FLASH:
                 _flash_full(dev, info, manifest, emit, result)
+            elif job.mode is Mode.UPDATE:
+                _flash_keep(dev, info, manifest, emit, result)
             elif job.mode is Mode.READ:
                 dev = _read_full(job, dev, info, emit, result, lambda b: _connect(job, device_factory, emit, b))
 
@@ -268,7 +274,7 @@ def _is_connect_failure(e: Exception) -> bool:
     return any(k in low for k in _NO_RETRY)
 
 
-def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result: JobResult) -> None:
+def _checked_target(info: ChipInfo, manifest: dict, emit: Emit, result: JobResult) -> dict:
     target = find_target(manifest, info.chip)
     errors, warnings = check_compatibility(info, target, manifest)
     for w in warnings:
@@ -276,6 +282,11 @@ def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
     result.warnings = warnings
     if errors:
         raise JobError("; ".join(errors), "Kiểm tra lại board hoặc chọn đúng gói firmware.")
+    return target
+
+
+def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result: JobResult) -> None:
+    target = _checked_target(info, manifest, emit, result)
 
     full_path = Path(manifest["_root"]) / target["full"]["file"]
     image = full_path.read_bytes()
@@ -307,6 +318,146 @@ def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
             f"kiểm tra sau khi nạp: MD5 flash {got} khác gói {expected}",
             "Nạp lại; nếu vẫn lỗi, kiểm tra cáp USB và nguồn.",
         )
+
+
+ERASE_CHECK_BLOCK = 0x10000
+
+
+def _blank_blocks(dev: Device, offset: int, size: int) -> list[tuple[int, int, bool]]:
+    """Split a region into runs of blank / non-blank 64 KB blocks, merging neighbours."""
+    runs: list[tuple[int, int, bool]] = []
+    pos = offset
+    end = offset + size
+    while pos < end:
+        n = min(ERASE_CHECK_BLOCK - pos % ERASE_CHECK_BLOCK, end - pos)
+        blank = dev.md5(pos, n).lower() == _blank_md5(n)
+        if runs and runs[-1][2] == blank:
+            start, length, _ = runs[-1]
+            runs[-1] = (start, length + n, blank)
+        else:
+            runs.append((pos, n, blank))
+        pos += n
+    return runs
+
+
+_BLANK_MD5: dict[int, str] = {}
+
+
+def _blank_md5(n: int) -> str:
+    if n not in _BLANK_MD5:
+        _BLANK_MD5[n] = hashlib.md5(b"\xff" * n).hexdigest()
+    return _BLANK_MD5[n]
+
+
+def _align_up(n: int) -> int:
+    return (n + SECTOR - 1) // SECTOR * SECTOR
+
+
+def compare_partition_tables(on_chip: PartitionTable, target: dict) -> list[str]:
+    """Differences between the chip's partition table and the package's, as messages."""
+    want = {p["label"]: p for p in target["partitions"]}
+    have = {p.label: p for p in on_chip.partitions}
+    diffs = []
+    for label, p in want.items():
+        q = have.get(label)
+        if q is None:
+            diffs.append(f"chip không có phân vùng '{label}'")
+        elif (q.type_name, q.subtype_name, q.offset, q.size) != (p["type"], p["subtype"], p["offset"], p["size"]):
+            diffs.append(
+                f"'{label}' trên chip ở 0x{q.offset:X} dài 0x{q.size:X}, gói cần 0x{p['offset']:X} dài 0x{p['size']:X}"
+            )
+    diffs += [f"chip có thêm phân vùng '{label}'" for label in have if label not in want]
+    return diffs
+
+
+def _flash_keep(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result: JobResult) -> None:
+    """Write the package part by part, skipping the partitions in preserveOnUpdate.
+
+    Only safe when the chip already has the same partition table: otherwise the
+    kept NVS would no longer be where the new firmware looks for it.
+    otadata is always written, so a chip that last booted app1 after an OTA
+    starts the new app0 instead of the old app1.
+    """
+    target = _checked_target(info, manifest, emit, result)
+    table_offset = int(target.get("partitionTableOffset", 0x8000))
+
+    emit({"event": "stage", "stage": "check_table"})
+    raw = dev.read(table_offset, MAX_TABLE_SIZE)
+    hint = "Dùng chế độ Erase và Flash cho board này (NVS sẽ bị xóa)."
+    try:
+        on_chip = parse_partition_table(raw, table_offset)
+    except PartitionTableError as e:
+        raise JobError(f"không đọc được bảng phân vùng trên chip ({e}); chip chưa có firmware?", hint) from e
+    if on_chip.md5_ok is False:
+        raise JobError("bảng phân vùng trên chip hỏng (sai MD5)", hint)
+    diffs = compare_partition_tables(on_chip, target)
+    if diffs:
+        raise JobError("bảng phân vùng trên chip khác gói: " + "; ".join(diffs), hint)
+
+    keep = set(target.get("preserveOnUpdate", []))
+    root = Path(manifest["_root"])
+    regions: list[tuple[int, bytes]] = []
+    skipped: list[str] = []
+    for part in target["parts"]:
+        if part.get("partition") in keep:
+            skipped.append(part["partition"])
+            continue
+        regions.append((int(part["offset"]), (root / part["file"]).read_bytes()))
+    if keep:
+        emit({"event": "note", "text": "giữ nguyên: " + ", ".join(sorted(keep))})
+    if skipped:
+        emit({"event": "note", "text": "không ghi phần của gói trong vùng giữ: " + ", ".join(skipped)})
+
+    full_path = root / target["full"]["file"]
+    result.firmware = full_path.name
+    result.sha256 = target["full"]["sha256"]
+
+    # Blank (0xFF) stretches of a part are erased instead of written: same result
+    # on the chip, much faster for a mostly empty 8 MB filesystem image.
+    writes: list[tuple[int, bytes]] = []
+    erases: list[tuple[int, int]] = []
+    for off, data in regions:
+        pos = 0
+        for rel, chunk in nonblank_regions(data):
+            if rel > pos:
+                erases.append((off + pos, rel - pos))
+            writes.append((off + rel, chunk))
+            pos = rel + len(chunk)
+        if pos < len(data):
+            erases.append((off + pos, _align_up(len(data) - pos)))
+    result.written_bytes = sum(len(d) for _, d in writes)
+    if erases:
+        emit({"event": "stage", "stage": "erase", "regions": [{"offset": o, "size": n} for o, n in erases]})
+        skipped_blank = 0
+        for off, size in erases:
+            # A board updated before with the same layout is mostly blank there already,
+            # and checking an MD5 on the chip is far faster than erasing. The firmware may
+            # have written a few blocks at run time, so check block by block and erase
+            # only the runs of blocks that are not blank.
+            for blk_off, blk_size, blank in _blank_blocks(dev, off, size):
+                if blank:
+                    skipped_blank += blk_size
+                else:
+                    dev.erase_region(blk_off, blk_size)
+        if skipped_blank:
+            emit({"event": "note", "text": f"{skipped_blank // 1024} KB đã trống sẵn, không cần xóa"})
+    emit(
+        {
+            "event": "stage",
+            "stage": "write",
+            "bytes": result.written_bytes,
+            "regions": [{"offset": o, "size": len(d)} for o, d in writes],
+        }
+    )
+    dev.write(writes)
+
+    emit({"event": "stage", "stage": "verify"})
+    for off, data in regions:
+        got = dev.md5(off, len(data)).lower()
+        if got != hashlib.md5(data).hexdigest():
+            raise JobError(
+                f"kiểm tra sau khi nạp: vùng 0x{off:X} sai MD5", "Nạp lại; nếu vẫn lỗi, kiểm tra cáp USB và nguồn."
+            )
 
 
 READ_CHUNK = 0x10000
@@ -377,7 +528,7 @@ def _read_full(
         out += chunk
         if baud_idx != start_idx and len(out) < size:
             baud_idx = start_idx
-            emit({"event": "log", "text": f"qua đoạn lỗi, quay lại {bauds[baud_idx]} baud"})
+            emit({"event": "note", "text": f"qua đoạn lỗi, quay lại {bauds[baud_idx]} baud"})
             dev = relink(baud_idx)
         percent = 100 * len(out) // size
         if percent != last_percent:
