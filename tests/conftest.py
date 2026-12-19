@@ -58,15 +58,22 @@ def make_build(
     app_offset: int = 0x10000,
     app_pad: int = 0,
     data_dir: bool = False,
+    boot_app0: bool = True,
+    build_options: bool = True,
+    merged_size: int = 0,
+    folder: str | None = None,
 ) -> Path:
     sketch = root / "ATC_HASS_FW"
-    build = sketch / "build" / f"esp32.esp32.{board}"
+    build = sketch / "build" / (folder or f"esp32.esp32.{board}")
     build.mkdir(parents=True)
     name = "ATC_HASS_FW.ino"
     make_image(chip, build / f"{name}.bootloader.bin", flash_size=flash_size)
     make_image(chip, build / f"{name}.bin", flash_size=flash_size, app_version="1.2.3", pad_to=app_pad)
     shutil.copy(FIXTURES / table, build / f"{name}.partitions.bin")
-    shutil.copy(FIXTURES / "boot_app0.bin", build / "boot_app0.bin")
+    if boot_app0:
+        shutil.copy(FIXTURES / "boot_app0.bin", build / "boot_app0.bin")
+    if merged_size:
+        (build / f"{name}.merged.bin").write_bytes(b"\xff" * merged_size)
     if write_flash_args:
         b_off = BOOT_OFFSETS[chip] if boot_offset is None else boot_offset
         (build / "flash_args").write_text(
@@ -77,7 +84,8 @@ def make_build(
             f"0x{app_offset:x} {name}.bin\n"
         )
     opts = fqbn_options if fqbn_options is not None else f"FlashSize={flash_size[:-1]},PartitionScheme=default"
-    (build / "build.options.json").write_text(json.dumps({"fqbn": f"esp32:esp32:{board}:{opts}"}))
+    if build_options:
+        (build / "build.options.json").write_text(json.dumps({"fqbn": f"esp32:esp32:{board}:{opts}"}))
     if data_dir:
         (sketch / "data").mkdir()
         (sketch / "data" / "index.html").write_text("<h1>ATC</h1>")

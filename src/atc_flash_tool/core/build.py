@@ -218,23 +218,38 @@ def _sketch_dir(build_dir: Path) -> Path | None:
 
 
 def _default_files(build_dir: Path, bootloader_offset: int | None) -> list[tuple[int, str]]:
-    """Fallback when flash_args is missing: standard Arduino layout."""
+    """Fallback when flash_args is missing (Arduino IDE 2 with core 3.3 no longer
+    exports it): derive the layout from the partition table."""
     files: list[tuple[int, str]] = []
     boot = next(iter(sorted(build_dir.glob("*.bootloader.bin"))), None)
-    parts = next(iter(sorted(build_dir.glob("*.partitions.bin"))), None)
-    apps = [
-        p
-        for p in sorted(build_dir.glob("*.bin"))
-        if _classify(p.name) is Role.APP and p.name.lower() != "boot_app0.bin"
-    ]
+    stem = boot.name[: -len(".bootloader.bin")] if boot else None
+    parts = build_dir / f"{stem}.partitions.bin" if stem else None
+    if not (parts and parts.is_file()):
+        parts = next(iter(sorted(build_dir.glob("*.partitions.bin"))), None)
+    app = build_dir / f"{stem}.bin" if stem else None
+    if not (app and app.is_file()):
+        app = next(
+            (p for p in sorted(build_dir.glob("*.bin")) if _classify(p.name) is Role.APP and "_flashed" not in p.name),
+            None,
+        )
+
+    table = None
+    if parts:
+        try:
+            table = parse_partition_table(parts.read_bytes())
+        except PartitionTableError:
+            table = None
+
     if boot and bootloader_offset is not None:
         files.append((bootloader_offset, boot.name))
     if parts:
         files.append((DEFAULT_TABLE_OFFSET, parts.name))
-    if (build_dir / "boot_app0.bin").is_file():
-        files.append((0xE000, "boot_app0.bin"))
-    if apps:
-        files.append((0x10000, apps[0].name))
+    otadata = table.find(type_=TYPE_DATA, subtype_name="ota") if table else []
+    if otadata or table is None:
+        files.append((otadata[0].offset if otadata else 0xE000, "boot_app0.bin"))
+    if app:
+        boot_app = table.boot_app() if table else None
+        files.append((boot_app.offset if boot_app else 0x10000, app.name))
     return files
 
 
@@ -279,7 +294,7 @@ def analyze_build(build_dir: Path) -> BuildInfo:
         if boot_guess is None and board_chip:
             boot_guess = board_chip.bootloader_offset
         fa.files = _default_files(build_dir, boot_guess)
-        warn("không có file flash_args, dùng địa chỉ mặc định của Arduino")
+        warn("không có file flash_args, địa chỉ nạp lấy theo chip và bảng phân vùng")
 
     files: list[FlashFile] = []
     for offset, name in fa.files:
@@ -328,7 +343,11 @@ def analyze_build(build_dir: Path) -> BuildInfo:
     if chip and board_id:
         board_chip = chip_for_board(board_id)
         if board_chip and board_chip.name != chip.name:
-            err(f"board '{board_id}' là {board_chip.name} nhưng bootloader được build cho {chip.name}")
+            msg = f"board '{board_id}' là {board_chip.name} nhưng bootloader được build cho {chip.name}"
+            if fqbn:
+                err(msg)
+            else:  # only the folder name says so; the bootloader is authoritative
+                warn(msg + " (tên thư mục, không có build.options.json)")
 
     boot_file = next((f for f in files if f.role is Role.BOOTLOADER), None)
     if chip and boot_file and boot_file.offset != chip.bootloader_offset:
@@ -342,8 +361,17 @@ def analyze_build(build_dir: Path) -> BuildInfo:
     size_args = parse_size(fa.flash_size) if fa.flash_size and fa.flash_size not in ("keep", "detect") else None
     size_header = bootloader.flash_size if bootloader else None
     size_fqbn = parse_size(fqbn.options["FlashSize"]) if fqbn and "FlashSize" in fqbn.options else None
-    flash_size = size_args or size_header or size_fqbn
-    named = [("flash_args", size_args), ("header bootloader", size_header), ("FlashSize trong FQBN", size_fqbn)]
+    merged = next(iter(sorted(build_dir.glob("*.merged.bin"))), None)
+    size_merged = merged.stat().st_size if merged else None
+    if size_merged and (size_merged % (1 << 20) or size_merged & (size_merged - 1)):
+        size_merged = None  # not padded to a flash size
+    flash_size = size_args or size_fqbn or size_merged or size_header
+    named = [
+        ("flash_args", size_args),
+        ("FlashSize trong FQBN", size_fqbn),
+        (merged.name if merged else "merged.bin", size_merged),
+        ("header bootloader", size_header),
+    ]
     known = [(n, s) for n, s in named if s]
     if len({s for _, s in known}) > 1:
         warn("flash size không thống nhất: " + ", ".join(f"{n} = {format_size(s)}" for n, s in known))
@@ -403,10 +431,7 @@ def analyze_build(build_dir: Path) -> BuildInfo:
                 if flash_size and end > max(flash_size, table.end):
                     err(f"{f.path.name} vượt quá dung lượng flash (kết thúc ở 0x{end:X})")
 
-    # --- merged.bin, data folder
-    merged = next(iter(sorted(build_dir.glob("*.merged.bin"))), None)
-    if merged and flash_size and merged.stat().st_size != flash_size:
-        info(f"{merged.name} dài {merged.stat().st_size} byte, khác flash size {format_size(flash_size)}")
+    # --- data folder, folder name
 
     data_dir = sketch_dir / "data" if sketch_dir and (sketch_dir / "data").is_dir() else None
     if data_dir and table and not _filesystem_partition(table):
@@ -416,6 +441,12 @@ def analyze_build(build_dir: Path) -> BuildInfo:
     app_file = next((f for f in files if f.role is Role.APP), None)
     if app_file:
         sketch_name = re.sub(r"\.ino\.bin$|\.bin$", "", app_file.path.name)
+
+    dir_board = _board_from_dir(build_dir)
+    if dir_board and not re.fullmatch(r"[A-Za-z0-9_]+", dir_board):
+        info(f"tên thư mục '{build_dir.name}' không phải tên Arduino tạo ra, có thể là bản sao lưu")
+    if not fqbn:
+        info("không có build.options.json: không kiểm tra được FlashSize, PartitionScheme, PSRAM theo FQBN")
 
     if fqbn and fqbn.options.get("PSRAM") not in (None, "disabled"):
         info(f"bản build bật PSRAM ({fqbn.options['PSRAM']}): chỉ nạp cho chip có PSRAM")

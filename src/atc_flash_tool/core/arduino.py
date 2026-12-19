@@ -48,7 +48,8 @@ class Fqbn:
 
 def chip_for_board(board_id: str) -> ChipDef | None:
     """Guess the chip family from an Arduino board id such as 'esp32s3' or 'XIAO_ESP32C3'."""
-    key = normalize_chip_name(board_id)
+    # Saved copies of build folders get suffixes ("esp32s3,1,0released", "esp32s3-1.3.95"): keep the id part.
+    key = normalize_chip_name(re.match(r"[A-Za-z0-9_]*", board_id).group(0))
     alias = _BOARD_CHIP_ALIASES.get(key)
     chips = all_chips()
     if alias:

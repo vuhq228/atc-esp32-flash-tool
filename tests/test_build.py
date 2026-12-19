@@ -1,8 +1,11 @@
 import json
+import shutil
 
 from atc_flash_tool.cli import main
 from atc_flash_tool.core.arduino import Fqbn, chip_for_board, find_mklittlefs
 from atc_flash_tool.core.build import Level, Role, analyze_build, chip_matches, find_build_dirs, parse_flash_args
+
+from .conftest import FIXTURES
 
 
 def messages(b, level):
@@ -142,3 +145,71 @@ def test_cli_text_reports_errors(build_factory, capsys):
     rc = main(["analyze", str(d)])
     assert rc == 1
     assert "[LỖI]" in capsys.readouterr().out
+
+
+def fake_arduino15(root):
+    core = root / "packages" / "esp32" / "hardware" / "esp32" / "3.3.12" / "tools" / "partitions"
+    core.mkdir(parents=True)
+    shutil.copy(FIXTURES / "boot_app0.bin", core / "boot_app0.bin")
+    return core / "boot_app0.bin"
+
+
+def test_ide2_build_without_flash_args_options_boot_app0(tmp_path, build_factory, monkeypatch):
+    """Arduino IDE 2 + core 3.3.12 export: only .bin files and merged.bin (16 MB for N16R8)."""
+    boot_app0 = fake_arduino15(tmp_path / "Arduino15")
+    monkeypatch.setenv("ARDUINO_DIRECTORIES_DATA", str(tmp_path / "Arduino15"))
+    d = build_factory(
+        board="esp32s3",
+        chip="esp32s3",
+        flash_size="16MB",
+        table="partitions_default_8MB.bin",
+        write_flash_args=False,
+        build_options=False,
+        boot_app0=False,
+        merged_size=16 << 20,
+    )
+    b = analyze_build(d)
+    assert b.ok, b.issues
+    assert b.chip_name == "ESP32-S3"
+    assert b.flash_size == 16 << 20
+    assert [(f.offset, f.role) for f in b.files] == [
+        (0x0, Role.BOOTLOADER),
+        (0x8000, Role.PARTITIONS),
+        (0xE000, Role.OTADATA),
+        (0x10000, Role.APP),
+    ]
+    assert b.file(Role.OTADATA).path == boot_app0
+    assert not any("không thống nhất" in w for w in messages(b, Level.WARNING))
+
+
+def test_flashed_copies_are_ignored(build_factory):
+    d = build_factory(write_flash_args=False)
+    (d / "ATC_HASS_FW.ino_flashed.bin").write_bytes(b"\xe9" + bytes(100))
+    b = analyze_build(d)
+    assert b.file(Role.APP).path.name == "ATC_HASS_FW.ino.bin"
+
+
+def test_merged_size_disagrees_with_header(build_factory):
+    d = build_factory(write_flash_args=False, build_options=False, merged_size=8 << 20)
+    b = analyze_build(d)
+    assert b.flash_size == 8 << 20
+    assert any("không thống nhất" in w for w in messages(b, Level.WARNING))
+
+
+def test_backup_folder_name_flagged(build_factory):
+    b = analyze_build(build_factory(board="esp32s3", chip="esp32s3", folder="esp32.esp32.esp32s3-1.3.95"))
+    assert b.chip_name == "ESP32-S3"
+    assert any("sao lưu" in i for i in messages(b, Level.INFO))
+
+
+def test_backup_folder_names_resolve_to_s3():
+    assert chip_for_board("esp32s3,1,0released").name == "ESP32-S3"
+    assert chip_for_board("esp32s3-1.3.95-2").name == "ESP32-S3"
+    assert chip_for_board("esp32s3build-pre-cloudprint") is not None
+
+
+def test_folder_name_chip_mismatch_is_warning_only(build_factory):
+    d = build_factory(board="esp32s3", chip="esp32s3", folder="esp32.esp32.esp32s31.2stable", build_options=False)
+    b = analyze_build(d)
+    assert b.ok, b.issues
+    assert b.chip_name == "ESP32-S3"
