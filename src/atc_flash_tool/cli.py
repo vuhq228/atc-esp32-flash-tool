@@ -11,6 +11,8 @@ from . import __version__
 from .core.arduino import find_mklittlefs
 from .core.build import BuildInfo, Level, analyze_build, find_build_dirs
 from .core.chips import format_size
+from .core.compare import STATUS_TEXT, Status, compare_dump, detect_chip
+from .core.package import PSRAM_CHOICES, PackageError, PackageOptions, build_package, load_manifest, verify_package
 
 _LEVEL_LABEL = {Level.ERROR: "LỖI", Level.WARNING: "CẢNH BÁO", Level.INFO: "THÔNG TIN"}
 
@@ -113,6 +115,101 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return 0 if all(b.ok for b in builds) else 1
 
 
+def select_builds(path: Path, names: list[str] | None) -> tuple[list[BuildInfo], list[str]]:
+    """Builds to package. From a sketch folder, renamed backup copies are left out unless named."""
+    dirs = find_build_dirs(path)
+    skipped: list[str] = []
+    if names:
+        wanted = set(names)
+        chosen = [d for d in dirs if d.name in wanted]
+        missing = wanted - {d.name for d in chosen}
+        if missing:
+            raise PackageError("không có thư mục build: " + ", ".join(sorted(missing)))
+        dirs = chosen
+    builds = [analyze_build(d) for d in dirs]
+    if not names and len(builds) > 1:
+        kept = [b for b in builds if not b.is_renamed_copy]
+        skipped = [b.build_dir.name for b in builds if b.is_renamed_copy]
+        builds = kept
+    return builds, skipped
+
+
+def cmd_package(args: argparse.Namespace) -> int:
+    try:
+        builds, skipped = select_builds(Path(args.path), args.build)
+        for name in skipped:
+            print(f"Bỏ qua bản sao lưu: {name} (dùng --build {name} để chọn)")
+        for b in builds:
+            for i in b.issues:
+                if i.level is not Level.INFO:
+                    print(f"  [{_LEVEL_LABEL[i.level]}] {b.build_dir.name}: {i.message}")
+        opts = PackageOptions(
+            version=args.fw_version,
+            name=args.name,
+            psram=args.psram,
+            filesystem=not args.no_fs,
+            nvs_csv=Path(args.nvs_csv) if args.nvs_csv else None,
+            mklittlefs=Path(args.mklittlefs) if args.mklittlefs else None,
+        )
+        result = build_package(builds, Path(args.out), opts)
+    except PackageError as e:
+        print(f"[LỖI] {e}", file=sys.stderr)
+        return 1
+    print(f"Đã tạo gói: {result.root}")
+    for t in result.targets:
+        print(f"  {t.chip}: {t.full_file.name} ({format_size(t.full_size)})")
+        for p in t.parts:
+            label = f" [{p.partition}]" if p.partition else ""
+            print(f"    0x{p.offset:06X}  {p.role:<11} {p.size:>9} byte{label}")
+        for n in t.notes:
+            print(f"    - {n}")
+    print(f"  manifest: {result.manifest}")
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    dump = Path(args.dump).read_bytes()
+    ref_path = Path(args.reference)
+    table_offset = 0x8000
+    if ref_path.is_dir() or ref_path.name == "manifest.json":
+        try:
+            manifest = load_manifest(ref_path)
+        except PackageError as e:
+            print(f"[LỖI] {e}", file=sys.stderr)
+            return 2
+        for problem in verify_package(manifest):
+            print(f"[CẢNH BÁO] {problem}")
+        chip = detect_chip(dump)
+        targets = manifest["targets"]
+        target = next((t for t in targets if t["chip"] == chip), None)
+        if target is None:
+            if len(targets) == 1 and chip is None:
+                target = targets[0]
+            else:
+                have = ", ".join(t["chip"] for t in targets)
+                print(f"[LỖI] bản dump là chip {chip or '?'}, gói chỉ có: {have}", file=sys.stderr)
+                return 2
+        ref_path = Path(manifest["_root"]) / target["full"]["file"]
+        table_offset = target.get("partitionTableOffset", 0x8000)
+    reference = ref_path.read_bytes()
+    try:
+        results = compare_dump(dump, reference, table_offset, compare_runtime=args.all)
+    except ValueError as e:
+        print(f"[LỖI] {e}", file=sys.stderr)
+        return 2
+    print(f"So {Path(args.dump).name} ({format_size(len(dump))}) với {ref_path.name} ({format_size(len(reference))})")
+    if len(dump) > len(reference):
+        print(f"  Bản dump dài hơn gói; phần từ 0x{len(reference):X} trở đi không so.")
+    for r in results:
+        extra = ""
+        if r.first_diff is not None:
+            extra = f"  ({r.diff_bytes} byte khác, đầu tiên ở 0x{r.first_diff:X})"
+        print(f"  0x{r.offset:06X} {r.size:>9}  {r.name:<16} {STATUS_TEXT[r.status]}{extra}")
+    bad = [r for r in results if r.status in (Status.DIFFERENT, Status.MISSING)]
+    print("=> " + ("Khớp" if not bad else f"{len(bad)} vùng khác"))
+    return 0 if not bad else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -123,5 +220,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("path", help="thư mục sketch, thư mục build/ hoặc build/esp32.esp32.<board>/")
     p.add_argument("--json", action="store_true", help="in kết quả dạng JSON")
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("package", help="tạo gói firmware (full.bin, parts, manifest.json)")
+    p.add_argument("path", help="thư mục sketch hoặc thư mục build")
+    p.add_argument("--out", required=True, help="thư mục chứa gói")
+    p.add_argument("--fw-version", required=True, help="phiên bản firmware, ví dụ 2.0.1")
+    p.add_argument("--name", help="tên gói (mặc định: tên sketch)")
+    p.add_argument("--psram", choices=PSRAM_CHOICES, help="firmware cần PSRAM không (bắt buộc khi build không ghi)")
+    p.add_argument("--build", action="append", help="chỉ đóng gói thư mục build này (lặp lại được)")
+    p.add_argument("--no-fs", action="store_true", help="không tạo ảnh LittleFS từ thư mục data")
+    p.add_argument("--nvs-csv", help="file CSV để nạp sẵn NVS (chỉ ghi ở chế độ Erase và Flash)")
+    p.add_argument("--mklittlefs", help="đường dẫn mklittlefs (mặc định: tìm trong Arduino15)")
+    p.set_defaults(func=cmd_package)
+
+    p = sub.add_parser("compare", help="so bản đọc full flash với gói firmware")
+    p.add_argument("dump", help="file đọc full flash từ chip mẫu")
+    p.add_argument("reference", help="thư mục gói, manifest.json hoặc file full.bin")
+    p.add_argument("--all", action="store_true", help="so cả vùng runtime (nvs, otadata, coredump, app1)")
+    p.set_defaults(func=cmd_compare)
     args = parser.parse_args(argv)
     return args.func(args)

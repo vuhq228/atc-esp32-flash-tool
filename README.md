@@ -2,7 +2,7 @@
 
 Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ bản build Arduino IDE và **nạp hàng loạt** xuống nhiều board song song, dùng cho dây chuyền sản xuất.
 
-> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (lõi phân tích bản build), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
+> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (phân tích bản build) và giai đoạn 2 (tạo gói firmware, so với bản dump), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
 
 ## Tính năng dự kiến
 
@@ -29,6 +29,7 @@ Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ b�
 - Python 3.11+
 - [esptool](https://github.com/espressif/esptool) 5.7 (khóa cứng phiên bản), dùng qua API Python
 - PySide6 (giao diện Qt), pyserial, openpyxl
+- esp-idf-nvs-partition-gen (tạo ảnh NVS nạp sẵn)
 - PyInstaller để đóng gói thành file .exe
 
 ## Dùng thử bản đang phát triển
@@ -46,9 +47,22 @@ pip install -e .[dev]
 atc-flash-tool analyze D:\duong\dan\toi\sketch
 atc-flash-tool analyze D:\duong\dan\toi\sketch --json
 
+# Tạo gói firmware (full.bin + parts\ + manifest.json)
+atc-flash-tool package D:\duong\dan\toi\sketch --out D:\FirmwarePackages --fw-version 2.0.1 --psram required
+
+# So bản đọc full flash từ chip mẫu với gói
+atc-flash-tool compare chip_mau.bin D:\FirmwarePackages\ATC_HASS_FW-2.0.1
+
 # Chạy test
 pytest
 ```
+
+Lệnh `package` tạo thư mục `<tên>-<phiên bản>\` gồm `manifest.json` và một thư mục con cho mỗi dòng chip (`esp32\`, `esp32s3\`...). Mỗi thư mục con có file `<tên>-<phiên bản>-<chip>-<dung lượng>-full.bin` (ảnh đủ flash, dùng cho chế độ Erase và Flash) và thư mục `parts\` (từng vùng, dùng cho chế độ Flash giữ NVS). Tùy chọn:
+
+- `--psram none|required`: bắt buộc khi bản build không có `build.options.json` (Arduino IDE 2 mới không xuất file này).
+- `--no-fs`: không tạo ảnh LittleFS từ thư mục `data\` của sketch.
+- `--nvs-csv file.csv`: nạp sẵn NVS từ file CSV theo định dạng của ESP-IDF (chỉ ghi ở chế độ Erase và Flash).
+- `--build <thư mục>`: chọn bản build cụ thể. Mặc định công cụ bỏ qua các thư mục build đã đổi tên (bản sao lưu).
 
 Lệnh `analyze` in ra chip, flash mode/tần số/dung lượng, danh sách file và địa chỉ nạp, bảng phân vùng (kèm kiểm tra MD5), vị trí `mklittlefs` trong Arduino15, cùng các lỗi và cảnh báo cấu hình. Mã thoát là 1 nếu có lỗi.
 
