@@ -2,7 +2,7 @@
 
 Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ bản build Arduino IDE và **nạp hàng loạt** xuống nhiều board song song, dùng cho dây chuyền sản xuất.
 
-> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (phân tích bản build), giai đoạn 2 (tạo gói firmware, so với bản dump) và giai đoạn 3 (worker nạp một cổng COM), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
+> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (phân tích bản build), giai đoạn 2 (tạo gói firmware, so với bản dump) giai đoạn 3 (worker nạp một cổng COM) và giai đoạn 4 (Flash giữ NVS), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
 
 ## Tính năng dự kiến
 
@@ -56,12 +56,15 @@ atc-flash-tool compare chip_mau.bin D:\FirmwarePackages\ATC_HASS_FW-2.0.1
 # Nạp một board (worker; giao diện sau này gọi lệnh này cho từng cổng)
 atc-flash-tool worker --port COM7 --mode info --text
 atc-flash-tool worker --port COM7 --mode flash --package D:\FirmwarePackages\ATC_HASS_FW-2.0.1 --text
+atc-flash-tool worker --port COM7 --mode update --package D:\FirmwarePackages\ATC_HASS_FW-2.0.2 --text
 atc-flash-tool worker --port COM7 --mode read --output chip_mau.bin --text
 atc-flash-tool worker --port COM7 --mode erase --text
 
 # Chạy test
 pytest
 ```
+
+Chế độ `update` (Flash giữ NVS) ghi từng phần trong `parts\` của gói, bỏ qua các phân vùng trong `preserveOnUpdate` (luôn có `nvs`, `nvs_keys`; thêm phân vùng hệ tệp nếu gói được tạo với `--keep-fs`), và vẫn ghi `otadata` để chip khởi động app mới. Công cụ đọc bảng phân vùng trên chip trước; nếu khác bảng trong gói thì từ chối và yêu cầu dùng Erase và Flash.
 
 Lệnh `package` tạo thư mục `<tên>-<phiên bản>\` gồm `manifest.json` và một thư mục con cho mỗi dòng chip (`esp32\`, `esp32s3\`...). Mỗi thư mục con có file `<tên>-<phiên bản>-<chip>-<dung lượng>-full.bin` (ảnh đủ flash, dùng cho chế độ Erase và Flash) và thư mục `parts\` (từng vùng, dùng cho chế độ Flash giữ NVS). Tùy chọn:
 

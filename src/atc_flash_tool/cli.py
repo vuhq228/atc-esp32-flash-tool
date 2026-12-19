@@ -300,8 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_compare)
     p = sub.add_parser("worker", help="chạy một việc trên một cổng COM (giao diện gọi lệnh này)")
     p.add_argument("--port", required=True, help="cổng COM, ví dụ COM7")
-    p.add_argument("--mode", required=True, choices=["info", "erase", "flash", "read"])
-    p.add_argument("--package", help="thư mục gói firmware (chế độ flash)")
+    p.add_argument("--mode", required=True, choices=["info", "erase", "flash", "update", "read"])
+    p.add_argument("--package", help="thư mục gói firmware (chế độ flash, update)")
     p.add_argument("--output", help="file lưu bản đọc full flash (chế độ read)")
     p.add_argument(
         "--baud", type=int, action="append", help="baud, lặp lại để thử lần lượt (mặc định 921600, 460800, 115200)"
