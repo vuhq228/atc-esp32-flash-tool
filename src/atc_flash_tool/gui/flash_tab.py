@@ -7,11 +7,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QButtonGroup,
     QCheckBox,
     QFileDialog,
@@ -25,9 +24,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSplitter,
-    QStyle,
     QStyledItemDelegate,
-    QStyleOptionProgressBar,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -165,6 +162,12 @@ class StationModel(QAbstractTableModel):
 
 
 class ProgressDelegate(QStyledItemDelegate):
+    """Solid bar drawn by hand: native Windows 11 bars are a thin line, hard to read from afar."""
+
+    FILL = QColor("#2f80d1")
+    TRACK = QColor("#ffffff")
+    BORDER = QColor("#9aa7b4")
+
     def paint(self, painter, option, index):
         value = index.data(Qt.ItemDataRole.UserRole)
         if value is None:
@@ -172,15 +175,54 @@ class ProgressDelegate(QStyledItemDelegate):
         background = index.data(Qt.ItemDataRole.BackgroundRole)
         if background is not None:
             painter.fillRect(option.rect, background)
-        bar = QStyleOptionProgressBar()
-        bar.rect = option.rect.adjusted(3, 2, -3, -2)
-        bar.minimum = 0
-        bar.maximum = 100 if value >= 0 else 0  # 0..0 = busy
-        bar.progress = max(0, value)
-        bar.text = index.data(Qt.ItemDataRole.DisplayRole) or ""
-        bar.textVisible = True
-        bar.state = option.state | QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_Horizontal
-        QApplication.style().drawControl(QStyle.ControlElement.CE_ProgressBar, bar, painter)
+        rect = option.rect.adjusted(3, 3, -4, -4)
+        painter.save()
+        painter.setPen(self.BORDER)
+        painter.setBrush(self.TRACK)
+        painter.drawRect(rect)
+        inner = rect.adjusted(1, 1, 0, 0)
+        if value < 0:  # busy: striped full bar
+            fill = QColor(self.FILL)
+            fill.setAlpha(110)
+            painter.fillRect(inner, QBrush(fill, Qt.BrushStyle.BDiagPattern))
+            done = 0
+        else:
+            done = int(inner.width() * min(value, 100) / 100)
+            painter.fillRect(inner.adjusted(0, 0, done - inner.width(), 0), self.FILL)
+        text = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        # text white over the filled part, dark over the rest
+        painter.setPen(QColor("#1b1b1b"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        if done > 0:
+            painter.setClipRect(inner.adjusted(0, 0, done - inner.width(), 0))
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+
+class PortScanner(QThread):
+    """Lists serial ports every `interval_ms` in the background."""
+
+    ports_found = Signal(list)
+
+    def __init__(self, lister: Callable[[], list[PortInfo]], parent=None, interval_ms: int = 1000):
+        super().__init__(parent)
+        self.lister = lister
+        self.interval_ms = interval_ms
+
+    def run(self) -> None:
+        while not self.isInterruptionRequested():
+            try:
+                self.ports_found.emit(self.lister())
+            except Exception:  # a port vanishing while listing; next round tries again
+                pass
+            for _ in range(self.interval_ms // 50):
+                if self.isInterruptionRequested():
+                    return
+                self.msleep(50)
 
 
 class FlashTab(QWidget):
@@ -203,9 +245,10 @@ class FlashTab(QWidget):
         self._flush_timer.setInterval(150)
         self._flush_timer.timeout.connect(self._flush)
         self._build_ui()
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.scan)
-        self.timer.start(1000)
+        # Listing ports can take 300 ms on Windows: do it off the GUI thread.
+        self.scanner = PortScanner(self.port_lister, self)
+        self.scanner.ports_found.connect(self.apply_ports)
+        self.scanner.start()
         if settings.last_package:
             self.set_package(Path(settings.last_package), quiet=True)
         self.scan()
@@ -357,10 +400,19 @@ class FlashTab(QWidget):
         self.scan()
 
     def scan(self) -> None:
+        """Scan now, on the GUI thread (button "Quét cổng", tests)."""
         try:
-            ports = filter_ports(self.port_lister(), self.settings.usb_ids, self.settings.show_all_ports)
-        except Exception:  # a port vanishing while listing; next tick tries again
+            ports = self.port_lister()
+        except Exception:  # a port vanishing while listing; next scan tries again
             return
+        self.apply_ports(ports)
+
+    def stop_scanning(self) -> None:
+        self.scanner.requestInterruption()
+        self.scanner.wait(3000)
+
+    def apply_ports(self, all_ports: list) -> None:
+        ports = filter_ports(all_ports, self.settings.usb_ids, self.settings.show_all_ports)
         by_key = {p.station_key: p for p in ports}
         changed = False
         known = {s.key: s for s in self.model.stations}

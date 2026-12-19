@@ -75,8 +75,8 @@ def _p(dev, loc, vid=0x10C4, pid=0xEA60):
 
 def _window(qtbot, ports, settings=None):
     win = MainWindow(settings or Settings(), port_lister=ports)
-    qtbot.addWidget(win, before_close_func=lambda w: w.package_tab.wait_idle())
-    win.flash_tab.timer.stop()  # tests call scan() themselves
+    qtbot.addWidget(win, before_close_func=lambda w: (w.package_tab.wait_idle(), w.flash_tab.stop_scanning()))
+    win.flash_tab.stop_scanning()  # tests call scan() themselves
     return win
 
 
@@ -253,3 +253,14 @@ def test_update_asks_confirmation_listing_ports(qtbot, monkeypatch, tmp_path):
     assert len(asked) == 1 and "Trạm 1: COM7 (CP210x)" in asked[0] and "COM30" not in asked[0]
     assert "ATC_HASS_FW 1.0" in asked[0]
     assert tab.model.stations[0].state.status is Status.IDLE
+
+
+def test_background_scanner_reports_ports(qtbot):
+    from atc_flash_tool.gui.flash_tab import PortScanner
+
+    scanner = PortScanner(Ports(_p("COM7", "1-1")), interval_ms=100)
+    with qtbot.waitSignal(scanner.ports_found, timeout=5000) as sig:
+        scanner.start()
+    scanner.requestInterruption()
+    assert scanner.wait(2000)
+    assert [p.device for p in sig.args[0]] == ["COM7"]
