@@ -61,12 +61,18 @@ class Worker(QThread):
             self.done.emit(("error", f"{type(e).__name__}: {e}"))
 
 
+def _wrapped(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    return label
+
+
 class ComPortsDialog(QDialog):
     def __init__(self, settings: Settings, can_change=lambda: None, backend: Backend | None = None, parent=None):
         """`can_change()` returns a reason why changes are refused now (boards being flashed), or None."""
         super().__init__(parent)
         self.setWindowTitle("Cổng COM trên Windows")
-        self.resize(900, 640)
+        self.resize(1100, 700)  # two tall columns side by side
         self.settings = settings
         self.can_change = can_change
         self.backend = backend or Backend()
@@ -85,10 +91,12 @@ class ComPortsDialog(QDialog):
         self.summary.setWordWrap(True)
         lay.addWidget(self.summary)
 
+        columns = QHBoxLayout()
+        lay.addLayout(columns, 1)
         box = QGroupBox("Dọn cổng ẩn")
         v = QVBoxLayout(box)
         v.addWidget(
-            QLabel(
+            _wrapped(
                 "Cổng của board đã rút vẫn được Windows giữ lại cùng số COM. Cổng của chip nạp ESP32 được tích sẵn;"
                 " cổng khác (Bluetooth, modem, thiết bị lạ) phải tự tích. Cổng đang cắm không bao giờ bị gỡ."
             )
@@ -98,7 +106,7 @@ class ComPortsDialog(QDialog):
         self.hidden_table.verticalHeader().setVisible(False)
         self.hidden_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.hidden_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        for col, w in enumerate((28, 80, 150, 130)):
+        for col, w in enumerate((28, 70, 80, 105)):
             self.hidden_table.setColumnWidth(col, w)
         self.hidden_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.hidden_table.horizontalHeader().setStretchLastSection(True)
@@ -109,21 +117,21 @@ class ComPortsDialog(QDialog):
         row.addWidget(self.btn_clean)
         row.addStretch(1)
         v.addLayout(row)
-        lay.addWidget(box, 2)
+        columns.addWidget(box, 5)
 
         box = QGroupBox("Cố định số COM theo lỗ cắm")
         v = QVBoxLayout(box)
         v.addWidget(
-            QLabel(
+            _wrapped(
                 "Windows bỏ qua số serial của loại chip được cố định: mọi board cùng loại cắm vào cùng một lỗ dùng"
                 " lại một số COM. Áp dụng cho cả máy; rút ra cắm lại board sau khi đổi."
             )
         )
         self.pin_table = QTableWidget(0, 4)
-        self.pin_table.setHorizontalHeaderLabels(["", "Chip", "Cổng Windows đang lưu", "Trạng thái"])
+        self.pin_table.setHorizontalHeaderLabels(["", "Chip", "Số cổng lưu", "Trạng thái"])
         self.pin_table.verticalHeader().setVisible(False)
         self.pin_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        for col, w in enumerate((28, 200, 170)):
+        for col, w in enumerate((28, 130, 70)):
             self.pin_table.setColumnWidth(col, w)
         self.pin_table.horizontalHeader().setStretchLastSection(True)
         v.addWidget(self.pin_table, 1)
@@ -136,11 +144,11 @@ class ComPortsDialog(QDialog):
         row.addWidget(self.btn_unpin)
         row.addStretch(1)
         v.addLayout(row)
-        lay.addWidget(box, 1)
+        columns.addWidget(box, 4)
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(130)
+        self.log.setMaximumHeight(90)
         lay.addWidget(self.log)
         row = QHBoxLayout()
         self.btn_reload = QPushButton("Đọc lại")
