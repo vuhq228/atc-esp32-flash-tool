@@ -143,3 +143,11 @@ def test_com_pin_command_line_remembers_what_it_pinned(monkeypatch, tmp_path, ca
     assert Settings.load().pinned_by_tool == ["1A86:55D3"]
     assert cli.main(["com-pin", "--remove", "1A86:55D3"]) == 0
     assert Settings.load().pinned_by_tool == []
+
+
+def test_cleanup_keeps_numbers_of_empty_pinned_sockets():
+    slot = parse_device(_raw("USB\\VID_1A86&PID_55D3\\5&2a1b3c&0&2", False, "COM4"))
+    old = parse_device(_raw("USB\\VID_1A86&PID_55D3\\5D4E280529", False, "COM38"))
+    cands = cleanup_candidates([slot, old], USB_IDS, {"1A86:55D3"})
+    assert [(d.port, ticked) for d, ticked in cands] == [("COM38", True), ("COM4", False)]
+    assert [t for _, t in cleanup_candidates([slot, old], USB_IDS)] == [True, True]  # not pinned: both go

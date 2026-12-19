@@ -240,15 +240,24 @@ def summarize(devices: list[ComDevice], reserved: set[int]) -> Summary:
     )
 
 
-def cleanup_candidates(devices: list[ComDevice], usb_ids: dict[str, str]) -> list[tuple[ComDevice, bool]]:
+def is_pinned_socket_slot(d: ComDevice, pins: set[str]) -> bool:
+    """A hidden port of a pinned chip type with no serial: the COM number Windows keeps for an empty USB socket."""
+    return bool(d.is_usb and d.usb_id in pins and not d.serial)
+
+
+def cleanup_candidates(
+    devices: list[ComDevice], usb_ids: dict[str, str], pins: set[str] | None = None
+) -> list[tuple[ComDevice, bool]]:
     """Hidden ports with a pre-ticked flag: ticked only for USB chips in the tool's VID:PID list.
 
     Plugged-in ports are never offered. Others (Bluetooth, modems, unknown USB) are listed
     unticked, last, so they are removed only when someone ticks them by hand.
+    Of a pinned chip type, the numbers of empty sockets are unticked too: removing them makes Windows forget them.
     """
     wanted = {k.upper() for k in usb_ids}
     hidden = [d for d in devices if not d.present]
-    ours = [d for d in hidden if d.is_usb and d.usb_id in wanted]
+    pins = {p.upper() for p in pins or ()}
+    ours = [d for d in hidden if d.is_usb and d.usb_id in wanted and not is_pinned_socket_slot(d, pins)]
     others = [d for d in hidden if d not in ours]
     key = lambda d: (d.com_number or 10_000, d.instance_id)  # noqa: E731
     return [(d, True) for d in sorted(ours, key=key)] + [(d, False) for d in sorted(others, key=key)]

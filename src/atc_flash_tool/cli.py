@@ -313,7 +313,7 @@ def cmd_com_clean(args: argparse.Namespace) -> int:
     if args.ids_file:
         ids = [x.strip() for x in Path(args.ids_file).read_text(encoding="utf-8-sig").splitlines() if x.strip()]
     else:
-        cands = comports.cleanup_candidates(comports.list_com_devices(), _usb_ids())
+        cands = comports.cleanup_candidates(comports.list_com_devices(), _usb_ids(), comports.read_pins())
         ids = [d.instance_id for d, ticked in cands if ticked]
     if args.dry_run:
         for iid in ids:

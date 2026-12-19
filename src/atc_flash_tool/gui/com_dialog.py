@@ -180,7 +180,7 @@ class ComPortsDialog(QDialog):
         self.devices, reserved, self.pins = value
         usb = self.settings.usb_ids
         self.summary.setText(comports.summarize(self.devices, reserved).text(usb))
-        self.candidates = comports.cleanup_candidates(self.devices, usb)
+        self.candidates = comports.cleanup_candidates(self.devices, usb, self.pins)
         self.hidden_table.setRowCount(len(self.candidates))
         for r, (d, ticked) in enumerate(self.candidates):
             check = QTableWidgetItem()
@@ -188,7 +188,10 @@ class ComPortsDialog(QDialog):
             check.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
             self.hidden_table.setItem(r, 0, check)
             chip = usb.get(d.usb_id or "", d.usb_id or ("Bluetooth/khác" if not d.is_usb else "USB lạ"))
-            for c, text in enumerate((d.port or "?", chip, d.serial or "", d.name), start=1):
+            name = d.name
+            if comports.is_pinned_socket_slot(d, self.pins):
+                name += " — số COM của lỗ cắm đang trống (giữ lại)"
+            for c, text in enumerate((d.port or "?", chip, d.serial or "", name), start=1):
                 item = QTableWidgetItem(text)
                 item.setToolTip(d.instance_id)
                 self.hidden_table.setItem(r, c, item)
