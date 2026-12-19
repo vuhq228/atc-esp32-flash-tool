@@ -1,4 +1,4 @@
-"""Dialog "Cổng COM trên Windows": status, remove hidden ports, pin COM numbers to USB sockets."""
+"""Tab "Dọn COM": status, remove hidden ports, pin COM numbers to USB sockets, clean the Add Printer port list."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -24,9 +23,10 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
-from ..core import comports
+from ..core import comports, printerports
 from ..core.comports import ComDevice
 from .settings import Settings
 
@@ -39,6 +39,15 @@ class Backend:
 
     def run_elevated(self, args: list[str]) -> int:
         return comports.run_elevated(args)
+
+    def printer_ports(self) -> tuple[list[str], list[str]]:
+        return printerports.find_stale()
+
+    def backup_printer_ports(self, path: Path) -> bool:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        key = "HKLM\\" + printerports.PORTS_KEY
+        proc = subprocess.run(["reg.exe", "export", key, str(path), "/y"], capture_output=True, creationflags=flags)
+        return proc.returncode == 0
 
     def backup_comdb(self, path: Path) -> bool:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -67,19 +76,22 @@ def _wrapped(text: str) -> QLabel:
     return label
 
 
-class ComPortsDialog(QDialog):
+class ComPortsTab(QWidget):
     def __init__(self, settings: Settings, can_change=lambda: None, backend: Backend | None = None, parent=None):
-        """`can_change()` returns a reason why changes are refused now (boards being flashed), or None."""
+        """`can_change()` returns a reason why changes are refused now (boards being flashed), or None.
+
+        Nothing is read until `ensure_loaded()` (first time the tab is shown): listing ports takes a few seconds.
+        """
         super().__init__(parent)
-        self.setWindowTitle("Cổng COM trên Windows")
-        self.resize(1100, 700)  # two tall columns side by side
         self.settings = settings
         self.can_change = can_change
         self.backend = backend or Backend()
+        self._did_load = False
         self.devices: list[ComDevice] = []
         self.candidates: list[tuple[ComDevice, bool]] = []
         self.pins: set[str] = set()
         self.targets: dict[str, dict] = {}
+        self.printer_stale: list[str] = []
         self._worker: Worker | None = None
         self._build_ui()
 
@@ -131,7 +143,7 @@ class ComPortsDialog(QDialog):
         self.pin_table.setHorizontalHeaderLabels(["", "Chip", "Số cổng lưu", "Trạng thái"])
         self.pin_table.verticalHeader().setVisible(False)
         self.pin_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        for col, w in enumerate((28, 130, 70)):
+        for col, w in enumerate((28, 190, 70)):
             self.pin_table.setColumnWidth(col, w)
         self.pin_table.horizontalHeader().setStretchLastSection(True)
         v.addWidget(self.pin_table, 1)
@@ -146,6 +158,17 @@ class ComPortsDialog(QDialog):
         v.addLayout(row)
         columns.addWidget(box, 4)
 
+        box = QGroupBox("Danh sách cổng của Add Printer")
+        v = QHBoxLayout(box)
+        self.printer_label = _wrapped("Đang đọc...")
+        v.addWidget(self.printer_label, 1)
+        self.btn_printer = QPushButton("Dọn cổng COM thừa...")
+        self.btn_printer.setToolTip("Xóa các cổng COMn: không còn thiết bị khỏi danh sách; khởi động lại dịch vụ in")
+        self.btn_printer.clicked.connect(self.clean_printer_ports)
+        self.btn_printer.setEnabled(False)
+        v.addWidget(self.btn_printer)
+        lay.addWidget(box)
+
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumHeight(90)
@@ -155,9 +178,6 @@ class ComPortsDialog(QDialog):
         self.btn_reload.clicked.connect(self.reload)
         row.addWidget(self.btn_reload)
         row.addStretch(1)
-        close = QPushButton("Đóng")
-        close.clicked.connect(self.accept)
-        row.addWidget(close)
         lay.addLayout(row)
 
     # ------------------------------------------------------------ loading
@@ -165,6 +185,7 @@ class ComPortsDialog(QDialog):
     def _busy(self, on: bool) -> None:
         for b in (self.btn_clean, self.btn_pin, self.btn_unpin, self.btn_reload):
             b.setEnabled(not on)
+        self.btn_printer.setEnabled(not on and bool(self.printer_stale))
 
     def _run(self, fn, then) -> None:
         self._busy(True)
@@ -172,9 +193,24 @@ class ComPortsDialog(QDialog):
         self._worker.done.connect(lambda res: (self._busy(False), then(res)))
         self._worker.start()
 
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
+
     def wait_idle(self) -> None:
         if self._worker is not None:
             self._worker.wait()
+
+    def ensure_loaded(self) -> None:
+        if self._did_load:
+            return
+        self._did_load = True
+        if sys.platform != "win32" and type(self.backend) is Backend:
+            self.summary.setText("Chức năng này chỉ có trên Windows.")
+            for b in (self.btn_clean, self.btn_pin, self.btn_unpin, self.btn_reload, self.btn_printer):
+                b.setEnabled(False)
+            return
+        self.reload()
 
     def reload(self) -> None:
         self.summary.setText("Đang đọc danh sách cổng COM...")
@@ -218,6 +254,22 @@ class ComPortsDialog(QDialog):
             )
             for c, text in enumerate((f"{usb.get(usb_id, usb_id)} ({usb_id})", str(t["ports"]), state), start=1):
                 self.pin_table.setItem(r, c, QTableWidgetItem(text))
+        if hasattr(self.backend, "printer_ports"):
+            self.printer_label.setText("Đang đọc danh sách cổng của Add Printer...")
+            self._run(self.backend.printer_ports, self._printer_loaded)
+
+    def _printer_loaded(self, res) -> None:
+        kind, value = res
+        if kind == "error":
+            self.printer_stale = []
+            self.printer_label.setText(
+                f"<span style='color:#b00020'>Không đọc được danh sách cổng máy in: {value}</span>"
+            )
+            self.btn_printer.setEnabled(False)
+            return
+        entries, self.printer_stale = value
+        self.printer_label.setText(printerports.summary_text(entries, self.printer_stale))
+        self.btn_printer.setEnabled(bool(self.printer_stale))
 
     # ------------------------------------------------------------ actions
 
@@ -308,6 +360,57 @@ class ComPortsDialog(QDialog):
             )
         self.reload()
 
+    def clean_printer_ports(self) -> None:
+        stale = list(self.printer_stale)
+        if not stale:
+            return
+        if self._refused():
+            return
+        ans = QMessageBox.question(
+            self,
+            "Dọn cổng máy in",
+            f"Xóa {len(stale)} cổng COM không còn thiết bị khỏi danh sách cổng của Add Printer?\n\n"
+            "Không đụng tới cổng máy in đang dùng và cổng COM1-COM4. Dịch vụ in (Print Spooler) sẽ khởi động "
+            "lại vài giây, lệnh in đang chạy bị gián đoạn. Windows sẽ hỏi quyền Administrator.",
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        folder = self._work_dir()
+        reg_ok = self.backend.backup_printer_ports(folder / f"{stamp}_CongMayIn.reg")
+        self.log.appendPlainText(
+            f"Đã lưu bản sao lưu {folder / (stamp + '_CongMayIn.reg')}" if reg_ok else "Không xuất được bản sao lưu"
+        )
+        if not reg_ok:
+            QMessageBox.warning(self, "Dọn cổng máy in", "Không sao lưu được danh sách cổng, không dọn.")
+            return
+        result_file = folder / f"{stamp}_ket-qua-cong-may-in.json"
+        args = ["printer-ports-clean", "--result", str(result_file)]
+        self._run(lambda: self.backend.run_elevated(args), lambda res: self._printer_cleaned(res, result_file))
+
+    def _printer_cleaned(self, res, result_file: Path) -> None:
+        kind, code = res
+        if kind == "error" or code == -1:
+            self.log.appendPlainText("Không chạy được với quyền Administrator (đã bấm No?). Không có gì thay đổi.")
+            return
+        try:
+            results = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.log.appendPlainText(f"Tiến trình Administrator kết thúc (mã {code}) nhưng không có kết quả.")
+            self.reload()
+            return
+        removed = sum(1 for r in results if r.get("entry") and r.get("ok"))
+        failed = [r for r in results if not r.get("ok") and not r.get("skipped")]
+        spooler = next((r for r in results if r.get("action") == "restart-spooler"), None)
+        self.log.appendPlainText(
+            f"Đã xóa {removed} cổng khỏi danh sách máy in, lỗi {len(failed)}"
+            + ("; đã khởi động lại dịch vụ in" if spooler and spooler.get("ok") else "")
+            + f". Chi tiết: {result_file}"
+        )
+        for r in failed:
+            self.log.appendPlainText(f"  LỖI {r.get('entry') or r.get('action')}: {r.get('error')}")
+        self.reload()
+
     def pin(self, on: bool) -> None:
         types = self.ticked_types()
         if not types:
@@ -358,13 +461,3 @@ class ComPortsDialog(QDialog):
         if ok:
             self.log.appendPlainText("Rút ra cắm lại các board loại này để Windows áp dụng.")
         self.reload()
-
-
-def open_dialog(settings: Settings, can_change, parent=None) -> None:
-    if sys.platform != "win32":
-        QMessageBox.information(parent, "Cổng COM trên Windows", "Chức năng này chỉ có trên Windows.")
-        return
-    dlg = ComPortsDialog(settings, can_change, parent=parent)
-    dlg.reload()
-    dlg.exec()
-    dlg.wait_idle()

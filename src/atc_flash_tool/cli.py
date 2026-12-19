@@ -355,6 +355,34 @@ def _remember_pins(results: list[dict]) -> None:
     settings.save()
 
 
+def cmd_printer_ports(args: argparse.Namespace) -> int:
+    from .core import printerports
+
+    entries, stale = printerports.find_stale()
+    print(printerports.summary_text(entries, stale))
+    if args.list:
+        for e in stale:
+            print("  " + e)
+    return 0
+
+
+def cmd_printer_ports_clean(args: argparse.Namespace) -> int:
+    from .core import printerports
+
+    if args.dry_run:
+        _entries, stale = printerports.find_stale()
+        print("\n".join(stale))
+        print(f"{len(stale)} mục sẽ được xóa (chạy lại không có --dry-run, với quyền Administrator)")
+        return 0
+    results = printerports.clean()
+    text = json.dumps(results, ensure_ascii=False, indent=2)
+    if args.result:
+        Path(args.result).write_text(text, encoding="utf-8")
+    else:
+        print(text)
+    return 0 if all(r.get("ok") or r.get("skipped") for r in results) else 1
+
+
 def cmd_gui(_args: argparse.Namespace) -> int:
     from .gui.app import main as gui_main
 
@@ -424,6 +452,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--remove", action="append", help="VID:PID bỏ cố định")
     p.add_argument("--result", help="ghi kết quả JSON vào file này")
     p.set_defaults(func=cmd_com_pin)
+
+    p = sub.add_parser("printer-ports", help="đếm cổng COM thừa trong danh sách cổng của Add Printer")
+    p.add_argument("--list", action="store_true", help="in cả danh sách mục thừa")
+    p.set_defaults(func=cmd_printer_ports)
+    p = sub.add_parser("printer-ports-clean", help="xóa cổng COM thừa khỏi danh sách cổng máy in (cần Administrator)")
+    p.add_argument("--dry-run", action="store_true", help="chỉ liệt kê, không xóa")
+    p.add_argument("--result", help="ghi kết quả JSON vào file này")
+    p.set_defaults(func=cmd_printer_ports_clean)
 
     p = sub.add_parser("gui", help="mở cửa sổ ứng dụng (mặc định khi chạy không có lệnh)")
     p.set_defaults(func=cmd_gui)

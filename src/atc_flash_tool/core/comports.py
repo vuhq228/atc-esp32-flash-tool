@@ -279,6 +279,10 @@ def pin_name(vid: str, pid: str) -> str:
     return f"{PIN_PREFIX}{vid.upper()}{pid.upper()}"
 
 
+# chip types whose boards carry their own USB serial number: always offered for pinning, even with no port stored
+SERIAL_CHIPS = frozenset({"1A86:55D3", "1A86:55D4", "303A:1001"})
+
+
 def pin_targets(devices: list[ComDevice], usb_ids: dict[str, str]) -> dict[str, dict]:
     """Chip types in the tool's list seen on this PC whose boards carry their own serial number.
 
@@ -293,7 +297,12 @@ def pin_targets(devices: list[ComDevice], usb_ids: dict[str, str]) -> dict[str, 
         t["ports"] += 1
         if d.serial:
             t["with_serial"] += 1
-    return {k: v for k, v in out.items() if v["with_serial"]}
+    targets = {k: v for k, v in out.items() if v["with_serial"]}
+    for usb_id in sorted(SERIAL_CHIPS & wanted):
+        if usb_id not in targets:
+            vid, pid = usb_id.split(":")
+            targets[usb_id] = {"vid": vid, "pid": pid, "with_serial": 0, "ports": 0}
+    return targets
 
 
 def read_pins() -> set[str]:

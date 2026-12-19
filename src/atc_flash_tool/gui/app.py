@@ -25,16 +25,15 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from .com_dialog import open_dialog as open_com_dialog
+from .com_tab import ComPortsTab
 from .flash_tab import FlashTab
 from .package_tab import PackageTab
 from .settings import APP_NAME, Settings, app_dir
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings: Settings, parent=None, can_change=lambda: None):
+    def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
-        self.can_change = can_change
         self.setWindowTitle("Cài đặt")
         self.settings = settings
         form = QFormLayout(self)
@@ -69,9 +68,6 @@ class SettingsDialog(QDialog):
         form.addRow("Chip USB-UART (VID:PID tên):", self.usb)
         btn = QPushButton("Đặt mật khẩu khóa cấu hình...")
         btn.clicked.connect(lambda: ask_new_password(self, self.settings))
-        form.addRow("", btn)
-        btn = QPushButton("Cổng COM trên Windows (dọn cổng ẩn, cố định số COM)...")
-        btn.clicked.connect(lambda: open_com_dialog(self.settings, self.can_change, self))
         form.addRow("", btn)
         btn = QPushButton("Đánh số lại các trạm")
         btn.setToolTip("Quên vị trí USB đã gán; trạm được đánh số lại theo thứ tự cắm")
@@ -148,6 +144,10 @@ class MainWindow(QMainWindow):
         self.flash_tab = FlashTab(self.settings, **kwargs)
         self.tabs.addTab(self.package_tab, "Đóng gói")
         self.tabs.addTab(self.flash_tab, "Nạp hàng loạt")
+        self.com_tab = ComPortsTab(self.settings, self._com_change_refused)
+        self.tabs.addTab(self.com_tab, "Dọn COM")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.flash_tab.start_blocker = self._flash_blocker
         self.tabs.setCurrentWidget(self.flash_tab)
         self.setCentralWidget(self.tabs)
         corner = QWidget()
@@ -197,7 +197,17 @@ class MainWindow(QMainWindow):
         self.btn_settings.setEnabled(not locked)
         self.package_tab.setEnabled(not locked)
         self.tabs.setTabEnabled(self.tabs.indexOf(self.package_tab), not locked)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.com_tab), not locked)
+        if locked and self.tabs.currentWidget() is self.com_tab:
+            self.tabs.setCurrentWidget(self.flash_tab)
         self.flash_tab._apply_lock_state()
+
+    def _flash_blocker(self) -> str | None:
+        return "Đang dọn/cố định cổng COM: chờ xong rồi mới nạp." if self.com_tab.busy else None
+
+    def _tab_changed(self, _index: int) -> None:
+        if self.tabs.currentWidget() is self.com_tab:
+            self.com_tab.ensure_loaded()
 
     def _use_package(self, path: Path) -> None:
         if self.flash_tab.set_package(path):
@@ -205,7 +215,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         self.flash_tab.auto_run_off()  # new VID:PID list would look like boards just plugged in
-        dlg = SettingsDialog(self.settings, self, can_change=self._com_change_refused)
+        dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
             if dlg._reset:
                 self.flash_tab.registry.reset()
@@ -233,6 +243,7 @@ class MainWindow(QMainWindow):
                 return
             self.flash_tab.stop_all()
         self.package_tab.wait_idle()
+        self.com_tab.wait_idle()
         self.flash_tab.stop_scanning()
         self.flash_tab.auto_run_off()
         if not self.flash_tab.flush_rows():

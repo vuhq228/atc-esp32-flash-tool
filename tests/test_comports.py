@@ -82,7 +82,8 @@ def test_pin_targets_only_chips_with_serial():
         parse_device(_raw("USB\\VID_1A86&PID_7523\\5&2A&0&3", True, "COM5", ["USB\\VID_1A86&PID_7523&REV_0264"])),
     ]
     targets = pin_targets(devs, USB_IDS)
-    assert list(targets) == ["1A86:55D3"] and targets["1A86:55D3"]["ports"] == 3
+    assert targets["1A86:55D3"]["ports"] == 3 and "1A86:7523" not in targets  # CH340 has no serial
+    assert targets["303A:1001"]["ports"] == 0  # chips with a serial are offered even when no port is stored
     assert pin_name("1a86", "55d3") == "IgnoreHWSerNum1A8655D3"
 
 
