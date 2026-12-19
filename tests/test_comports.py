@@ -1,5 +1,6 @@
 from atc_flash_tool.core.comports import (
     ComDevice,
+    attach_parents,
     cleanup_candidates,
     comdb_bits,
     parse_device,
@@ -83,3 +84,16 @@ def test_pin_targets_only_chips_with_serial():
     targets = pin_targets(devs, USB_IDS)
     assert list(targets) == ["1A86:55D3"] and targets["1A86:55D3"]["ports"] == 3
     assert pin_name("1a86", "55d3") == "IgnoreHWSerNum1A8655D3"
+
+
+def test_composite_child_gets_serial_and_parent_from_parent_prefix():
+    child = parse_device(_raw("USB\\VID_303A&PID_1001&MI_00\\7&2a1b3c&0&0000", False, "COM12"))
+    assert child.child_prefix == "7&2a1b3c&0" and child.serial is None
+    other = parse_device(_raw("USB\\VID_303A&PID_1001&MI_00\\7&ffff&0&0000", False, "COM13"))
+    attach_parents(
+        [child, other],
+        [("USB\\VID_303A&PID_1001\\AABBCCDDEEFF", "7&2a1b3c&0"), ("USB\\VID_303A&PID_1001\\5&1&0&2", "7&ffff&0")],
+    )
+    assert child.serial == "AABBCCDDEEFF" and child.parent_id == "USB\\VID_303A&PID_1001\\AABBCCDDEEFF"
+    assert other.serial is None  # parent id made from the socket: no serial
+    assert "303A:1001" in pin_targets([child], USB_IDS)

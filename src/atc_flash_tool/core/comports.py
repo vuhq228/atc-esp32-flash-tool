@@ -36,6 +36,8 @@ class ComDevice:
     serial: str | None = None  # None when Windows made the id from the USB socket
     location: str | None = None
     hardware_ids: list[str] = field(default_factory=list)
+    child_prefix: str | None = None  # composite child (MI_xx): ParentIdPrefix shared with the parent device
+    parent_id: str | None = None  # composite parent: USB\\VID_303A&PID_1001\\<serial>
 
     @property
     def usb_id(self) -> str | None:
@@ -73,7 +75,11 @@ def parse_device(raw: dict) -> ComDevice:
     serial = None
     if instance.upper().startswith("USB\\") and len(parts) >= 3 and "&" not in parts[2]:
         serial = parts[2]  # Windows ids made from the socket look like 5&2a1b3c&0&3
+    child_prefix = None
+    if len(parts) >= 3 and "&MI_" in parts[1].upper():
+        child_prefix = parts[2].rsplit("&", 1)[0]  # 7&2a1b3c&0&0000 -> 7&2a1b3c&0
     return ComDevice(
+        child_prefix=child_prefix,
         instance_id=instance,
         name=raw.get("FriendlyName") or "",
         present=bool(raw.get("Present")),
@@ -124,7 +130,51 @@ def list_com_devices() -> list[ComDevice]:
     data = json.loads(text) if text else []
     if isinstance(data, dict):
         data = [data]
-    return [parse_device(d) for d in data]
+    devices = [parse_device(d) for d in data]
+    attach_parents(devices)
+    return devices
+
+
+def attach_parents(devices: list[ComDevice], parents: list[tuple[str, str]] | None = None) -> None:
+    """Composite devices (native USB of ESP chips: serial port + JTAG) keep the board serial on the parent.
+
+    Match each MI_xx child to its parent through ParentIdPrefix, so the child gets the serial and the parent id.
+    """
+    if parents is None:
+        parents = _usb_parents({(d.vid, d.pid) for d in devices if d.child_prefix and d.vid and d.pid})
+    by_prefix = dict((prefix, parent_id) for parent_id, prefix in parents)
+    for d in devices:
+        parent_id = by_prefix.get(d.child_prefix or "")
+        if parent_id:
+            d.parent_id = parent_id
+            last = parent_id.split("\\")[2]
+            if "&" not in last:
+                d.serial = last
+
+
+def _usb_parents(types: set[tuple]) -> list[tuple[str, str]]:
+    """(parent InstanceId, ParentIdPrefix) of every stored USB device of the given VID/PID types (Windows only)."""
+    if sys.platform != "win32" or not types:
+        return []
+    import winreg
+
+    out = []
+    for vid, pid in types:
+        key_name = f"VID_{vid}&PID_{pid}"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Enum\USB\{key_name}") as k:
+                n = winreg.QueryInfoKey(k)[0]
+                for i in range(n):
+                    sub = winreg.EnumKey(k, i)
+                    try:
+                        with winreg.OpenKey(k, sub) as sk:
+                            prefix, _ = winreg.QueryValueEx(sk, "ParentIdPrefix")
+                    except OSError:
+                        continue
+                    out.append((f"USB\\{key_name}\\{sub}", str(prefix)))
+        except OSError:
+            continue
+    return out
 
 
 # ---------------------------------------------------------------- COM number database
@@ -310,11 +360,10 @@ def set_pins(add: list[str], remove: list[str]) -> list[dict]:
 
 
 def _present_ids() -> set[str]:
-    """InstanceIds of the Ports devices plugged in now (one query for all; raises when it cannot be read)."""
+    """InstanceIds of every device plugged in now (one query for all; raises when it cannot be read)."""
     out = _powershell(
         "$ErrorActionPreference = 'Stop'; "
-        "ConvertTo-Json -InputObject @(Get-PnpDevice -Class Ports -PresentOnly "
-        "| ForEach-Object { $_.InstanceId }) -Compress"
+        "ConvertTo-Json -InputObject @(Get-PnpDevice -PresentOnly | ForEach-Object { $_.InstanceId }) -Compress"
     ).strip()
     data = json.loads(out) if out else []
     return {str(x).upper() for x in ([data] if isinstance(data, str) else data)}
@@ -336,6 +385,7 @@ def remove_hidden(instance_ids: list[str]) -> list[dict]:
             for iid in instance_ids
         ]
     removed_ports: list[int] = []
+    removed_parents: set[str] = set()
     for iid in instance_ids:
         entry: dict = {"instance_id": iid}
         if iid.upper() in present_now:
@@ -344,10 +394,24 @@ def remove_hidden(instance_ids: list[str]) -> list[dict]:
             continue
         port = _port_name(iid)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(
-            ["pnputil.exe", "/remove-device", iid], capture_output=True, timeout=60, creationflags=flags
+        parent = _parent_of(iid)
+        if parent and parent.upper() in present_now:
+            parent = None  # the board is plugged in: only this stale child goes
+        if parent and parent in removed_parents:
+            entry.update(ok=True, port=port, note="đã gỡ cùng thiết bị cha")
+            if port and (m := _COM.search(port)):
+                removed_ports.append(int(m.group(1)))
+            results.append(entry)
+            continue
+        # a native USB board is a composite: removing the parent with its subtree also clears the JTAG interface
+        cmd = (
+            ["pnputil.exe", "/remove-device", parent, "/subtree"] if parent else ["pnputil.exe", "/remove-device", iid]
         )
+        proc = subprocess.run(cmd, capture_output=True, timeout=60, creationflags=flags)
         text = proc.stdout.decode("utf-8", errors="replace").strip() or proc.stderr.decode(errors="replace").strip()
+        if parent and proc.returncode == 0:
+            removed_parents.add(parent)
+            entry["parent"] = parent
         entry.update(ok=proc.returncode == 0, exit_code=proc.returncode, output=text[-300:], port=port)
         if entry["ok"] and port:
             m = _COM.search(port)
@@ -364,6 +428,17 @@ def remove_hidden(instance_ids: list[str]) -> list[dict]:
         except Exception as e:  # reading back is a check, not part of the removal
             results.append({"action": "release", "ok": False, "error": str(e)})
     return results
+
+
+def _parent_of(instance_id: str) -> str | None:
+    """Parent InstanceId of a composite child (USB\\VID_x&PID_y&MI_00\\<prefix>&0000), else None."""
+    d = parse_device({"InstanceId": instance_id})
+    if not (d.child_prefix and d.vid and d.pid):
+        return None
+    for parent_id, prefix in _usb_parents({(d.vid, d.pid)}):
+        if prefix == d.child_prefix:
+            return parent_id
+    return None
 
 
 def _port_name(instance_id: str) -> str | None:
