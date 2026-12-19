@@ -2,7 +2,7 @@
 
 Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ bản build Arduino IDE và **nạp hàng loạt** xuống nhiều board song song, dùng cho dây chuyền sản xuất.
 
-> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (phân tích bản build) và giai đoạn 2 (tạo gói firmware, so với bản dump), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
+> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (phân tích bản build), giai đoạn 2 (tạo gói firmware, so với bản dump) và giai đoạn 3 (worker nạp một cổng COM), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
 
 ## Tính năng dự kiến
 
@@ -52,6 +52,12 @@ atc-flash-tool package D:\duong\dan\toi\sketch --out D:\FirmwarePackages --fw-ve
 
 # So bản đọc full flash từ chip mẫu với gói
 atc-flash-tool compare chip_mau.bin D:\FirmwarePackages\ATC_HASS_FW-2.0.1
+
+# Nạp một board (worker; giao diện sau này gọi lệnh này cho từng cổng)
+atc-flash-tool worker --port COM7 --mode info --text
+atc-flash-tool worker --port COM7 --mode flash --package D:\FirmwarePackages\ATC_HASS_FW-2.0.1 --text
+atc-flash-tool worker --port COM7 --mode read --output chip_mau.bin --text
+atc-flash-tool worker --port COM7 --mode erase --text
 
 # Chạy test
 pytest

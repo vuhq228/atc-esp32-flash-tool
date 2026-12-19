@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 from .chips import all_chips
 from .image import ImageError, parse_image_header
@@ -14,7 +14,7 @@ TABLE_REGION = 0x1000
 RUNTIME_SUBTYPES = ("nvs", "nvs_keys", "ota", "coredump", "phy")
 
 
-class Status(str, Enum):
+class Status(StrEnum):
     SAME = "same"
     SAME_IMAGE = "same_image"  # app bytes match, the unused tail of the partition differs
     DIFFERENT = "different"

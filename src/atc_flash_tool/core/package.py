@@ -43,7 +43,18 @@ MANIFEST_FORMAT = "atc-esp32-flash-package"
 MANIFEST_VERSION = 1
 PRESERVE_SUBTYPES = ("nvs", "nvs_keys", *FILESYSTEM_SUBTYPES)
 PSRAM_CHOICES = ("none", "required")
-DEFAULT_EXCLUDES = ("*.bak", "*.orig", "*.tmp", "*~", ".DS_Store", "Thumbs.db", "desktop.ini", ".git*")
+DEFAULT_EXCLUDES = (
+    "*.bak",
+    "*.bak_*",
+    "*.bak.*",
+    "*.orig",
+    "*.tmp",
+    "*~",
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    ".git*",
+)
 
 
 class PackageError(RuntimeError):

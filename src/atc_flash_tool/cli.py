@@ -211,6 +211,60 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0 if not bad else 1
 
 
+def _text_event(ev: dict) -> str | None:
+    kind = ev["event"]
+    if kind == "stage":
+        extra = f" ({ev['baud']} baud)" if "baud" in ev else ""
+        return f"-- {ev['stage']}{extra}"
+    if kind == "chip":
+        psram = ev["psram"] or ("không" if ev["psram_detectable"] else "không đọc được")
+        size = format_size(ev["flash_size"]) if ev["flash_size"] else "?"
+        return (
+            f"   Chip : {ev['description']}\n   MAC  : {ev['mac']}\n   Flash: {size}"
+            f" (nhà SX 0x{ev['flash_vendor'] or 0:02X}, mã 0x{ev['flash_device'] or 0:04X})\n"
+            f"   PSRAM: {psram}\n   Tính năng: {', '.join(ev['features'])}\n"
+            f"   Bảo mật: Flash Encryption {'BẬT' if ev['flash_encryption'] else 'tắt'}, "
+            f"Secure Boot {'BẬT' if ev['secure_boot'] else 'tắt'}"
+        )
+    if kind == "progress":
+        return f"   {ev['stage']} {ev['percent']}%" if ev["percent"] % 5 == 0 else None
+    if kind in ("warning", "retry"):
+        return f"   [CẢNH BÁO] {ev['text']}"
+    if kind == "result":
+        if ev["ok"]:
+            return f"=> OK sau {ev['seconds']} s" + (f", ghi {ev['written_bytes']} byte" if ev["written_bytes"] else "")
+        hint = f"\n   Gợi ý: {ev['hint']}" if ev.get("hint") else ""
+        return f"=> LỖI: {ev['error']}{hint}"
+    return None
+
+
+def cmd_worker(args: argparse.Namespace) -> int:
+    from .core import esplog
+    from .core.device import EsptoolDevice
+    from .core.worker import Job, Mode, run_job
+
+    def emit(ev: dict) -> None:
+        if args.text:
+            line = _text_event(ev)
+            if line:
+                print(line, flush=True)
+        else:
+            print(json.dumps(ev, ensure_ascii=False), flush=True)
+
+    # In text mode only esptool's progress bars are shown (as percentages), not its log lines.
+    esplog.install(emit if not args.text else (lambda ev: emit(ev) if ev["event"] == "progress" else None))
+    job = Job(
+        port=args.port,
+        mode=Mode(args.mode),
+        package=Path(args.package) if args.package else None,
+        output=Path(args.output) if args.output else None,
+        bauds=tuple(args.baud) if args.baud else Job.bauds,
+        reset_after=not args.no_reset,
+    )
+    result = run_job(job, EsptoolDevice, emit)
+    return 0 if result.ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -244,5 +298,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("reference", help="thư mục gói, manifest.json hoặc file full.bin")
     p.add_argument("--all", action="store_true", help="so cả vùng runtime (nvs, otadata, coredump, app1)")
     p.set_defaults(func=cmd_compare)
+    p = sub.add_parser("worker", help="chạy một việc trên một cổng COM (giao diện gọi lệnh này)")
+    p.add_argument("--port", required=True, help="cổng COM, ví dụ COM7")
+    p.add_argument("--mode", required=True, choices=["info", "erase", "flash", "read"])
+    p.add_argument("--package", help="thư mục gói firmware (chế độ flash)")
+    p.add_argument("--output", help="file lưu bản đọc full flash (chế độ read)")
+    p.add_argument(
+        "--baud", type=int, action="append", help="baud, lặp lại để thử lần lượt (mặc định 921600, 460800, 115200)"
+    )
+    p.add_argument("--no-reset", action="store_true", help="không reset chip sau khi xong")
+    p.add_argument("--text", action="store_true", help="in dạng chữ thay vì JSON")
+    p.set_defaults(func=cmd_worker)
+
     args = parser.parse_args(argv)
     return args.func(args)
