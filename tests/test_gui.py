@@ -380,7 +380,7 @@ def test_lock_configuration_with_password(qtbot, monkeypatch):
     win = _window(qtbot, Ports())
     win.toggle_lock()  # sets the password, locks
     assert win.settings.locked and win.settings.lock_hash and "1234" not in win.settings.lock_hash
-    assert not win.package_tab.isEnabled() and not win.btn_settings.isEnabled()
+    assert not win.package_tab.isEnabled() and not win.act_settings.isEnabled()
     assert not win.tabs.isTabEnabled(win.tabs.indexOf(win.com_tab))
     assert not win.flash_tab.btn_pkg.isEnabled() and not win.flash_tab.mode_group.button(0).isEnabled()
     assert win.flash_tab.btn_start.isEnabled()
@@ -567,3 +567,49 @@ def test_flash_start_refused_while_com_tab_works(qtbot, monkeypatch):
     win.flash_tab.start_blocker = lambda: "Đang dọn cổng COM"
     assert win.flash_tab.start([]) is False and warned == ["Đang dọn cổng COM"]
     assert win.flash_tab.start([], confirm=False) is False and len(warned) == 1  # auto-run stays quiet
+
+
+def test_menu_bar_follows_lock_and_checkboxes(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("1234", True))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    win = _window(qtbot, Ports())
+    win.flash_tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    assert [a.text() for a in win.menuBar().actions()] == ["&File", "&Settings", "&Help"]
+    win._sync_menus()
+    assert win.act_settings.isEnabled() and win.act_package.isEnabled() and not win.act_auto.isChecked()
+    win.act_auto.trigger()  # menu item drives the real check box
+    assert win.flash_tab.chk_auto.isChecked()
+    win._sync_menus()
+    assert win.act_auto.isChecked() and not win.act_all_ports.isEnabled()  # auto-run freezes the port filter
+    win.flash_tab.chk_auto.setChecked(False)
+    win.toggle_lock()
+    win._sync_menus()
+    assert win.act_lock.text().startswith("Mở khóa")
+    for act in (win.act_settings, win.act_password, win.act_package, win.act_sketch, win.act_renumber, win.act_com):
+        assert not act.isEnabled()
+    assert win.act_all_ports.isEnabled() is False
+    called = []
+    monkeypatch.setattr("atc_flash_tool.gui.app.SettingsDialog", lambda *a, **k: called.append(1))
+    win.open_settings()  # shortcut path while locked
+    assert called == []
+
+
+def test_com_tab_only_reports_busy_while_writing(qtbot, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    win = _window(qtbot, Ports())
+    tab = win.com_tab
+    tab.backend = FakeComBackend()
+    tab.ensure_loaded()
+    assert not tab.busy  # reading the list never blocks auto-run or flashing
+    qtbot.waitUntil(lambda: tab.hidden_table.rowCount() == 2, timeout=5000)
+    tab.wait_idle()
+    seen = []
+    orig = tab.backend.run_elevated
+    tab.backend.run_elevated = lambda args: (seen.append(tab.busy), orig(args))[1]
+    tab.clean()
+    qtbot.waitUntil(lambda: bool(seen) and tab.btn_clean.isEnabled(), timeout=5000)
+    tab.wait_idle()
+    assert seen == [True] and not tab.busy

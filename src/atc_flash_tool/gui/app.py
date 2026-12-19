@@ -1,10 +1,12 @@
-"""Main window: two tabs (Đóng gói, Nạp hàng loạt) and a settings dialog."""
+"""Main window: menu bar, tabs (Đóng gói, Nạp hàng loạt, Dọn COM) and a settings dialog."""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -156,16 +158,138 @@ class MainWindow(QMainWindow):
         self.btn_lock = QPushButton()
         self.btn_lock.clicked.connect(self.toggle_lock)
         row.addWidget(self.btn_lock)
-        self.btn_settings = QPushButton("Cài đặt")
-        self.btn_settings.clicked.connect(self.open_settings)
-        row.addWidget(self.btn_settings)
         self.tabs.setCornerWidget(corner)
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
         self.flash_tab.counts_changed.connect(self.status.setText)
         self.flash_tab._update_counts()
         self.package_tab.use_package.connect(self._use_package)
+        self._build_menu()
         self._apply_lock()
+
+    # ------------------------------------------------------------ menu bar
+
+    def _action(self, menu, text: str, slot, shortcut: str | None = None, checkable: bool = False) -> QAction:
+        act = menu.addAction(text)
+        act.setCheckable(checkable)
+        if shortcut:
+            act.setShortcut(QKeySequence(shortcut))
+        act.triggered.connect(slot)
+        return act
+
+    def _build_menu(self) -> None:
+        """File | Settings | Help. Items only call what the tabs already do; their enabled/checked state is read
+        from the real widgets each time a menu opens, so the lock and auto-run rules cannot be bypassed here."""
+        flash = self.flash_tab
+        bar = self.menuBar()
+        file_menu = bar.addMenu("&File")
+        self.act_package = self._action(file_menu, "Chọn gói firmware...", flash.btn_pkg.click, "Ctrl+O")
+        self.act_sketch = self._action(file_menu, "Chọn thư mục sketch...", self._menu_choose_sketch)
+        file_menu.addSeparator()
+        self._action(file_menu, "Xuất Excel...", flash.btn_excel.click, "Ctrl+E")
+        self._action(file_menu, "Mở thư mục kết quả", flash._open_log_folder)
+        self._action(file_menu, "Mở thư mục bản đọc flash", lambda: self._open_folder(self.settings.dump_folder()))
+        file_menu.addSeparator()
+        self._action(file_menu, "Thoát", self.close, "Ctrl+Q")
+
+        settings_menu = bar.addMenu("&Settings")
+        self.act_settings = self._action(settings_menu, "Cài đặt...", self.open_settings, "Ctrl+,")
+        self.act_lock = self._action(settings_menu, "Khóa cấu hình", self.toggle_lock)
+        self.act_password = self._action(
+            settings_menu, "Đổi mật khẩu khóa...", lambda: ask_new_password(self, self.settings)
+        )
+        settings_menu.addSeparator()
+        self.act_auto = self._action(
+            settings_menu, "Tự chạy khi cắm", lambda on: flash.chk_auto.setChecked(on), checkable=True
+        )
+        self.act_skip = self._action(
+            settings_menu, "Bỏ qua board đã nạp", lambda on: flash.chk_skip.setChecked(on), checkable=True
+        )
+        self.act_all_ports = self._action(
+            settings_menu, "Hiện mọi cổng USB", lambda on: flash.chk_all_ports.setChecked(on), checkable=True
+        )
+        settings_menu.addSeparator()
+        self.act_renumber = self._action(settings_menu, "Đánh số lại các trạm", self._menu_renumber)
+        self.act_com = self._action(
+            settings_menu, "Cổng COM trên Windows (tab Dọn COM)", lambda: self.tabs.setCurrentWidget(self.com_tab)
+        )
+
+        help_menu = bar.addMenu("&Help")
+        self._action(help_menu, "Hướng dẫn nhanh", self._show_quick_guide, "F1")
+        self._action(help_menu, "Mở thư mục cài đặt và nhật ký", lambda: self._open_folder(app_dir()))
+        help_menu.addSeparator()
+        self._action(help_menu, "Giới thiệu", self._show_about)
+
+        for menu in (file_menu, settings_menu):
+            menu.aboutToShow.connect(self._sync_menus)
+
+    def _sync_menus(self) -> None:
+        flash = self.flash_tab
+        locked = self.settings.locked
+        self.act_package.setEnabled(flash.btn_pkg.isEnabled())
+        self.act_sketch.setEnabled(self.package_tab.isEnabled())
+        self.act_settings.setEnabled(not locked)
+        self.act_password.setEnabled(not locked)
+        self.act_lock.setText("Mở khóa cấu hình..." if locked else "Khóa cấu hình")
+        for act, chk in (
+            (self.act_auto, flash.chk_auto),
+            (self.act_skip, flash.chk_skip),
+            (self.act_all_ports, flash.chk_all_ports),
+        ):
+            act.setChecked(chk.isChecked())
+            act.setEnabled(chk.isEnabled())
+        self.act_renumber.setEnabled(not locked and not flash.busy)
+        self.act_com.setEnabled(self.tabs.isTabEnabled(self.tabs.indexOf(self.com_tab)))
+
+    def _open_folder(self, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _menu_choose_sketch(self) -> None:
+        self.tabs.setCurrentWidget(self.package_tab)
+        self.package_tab._choose_sketch()
+
+    def _menu_renumber(self) -> None:
+        ans = QMessageBox.question(self, APP_NAME, "Quên vị trí USB đã gán và đánh số lại các trạm theo thứ tự cắm?")
+        if ans == QMessageBox.StandardButton.Yes:
+            self._renumber_stations()
+            self.flash_tab.scan()
+            self.settings.save()
+
+    def _renumber_stations(self) -> None:
+        self.flash_tab.registry.reset()
+        for s in self.flash_tab.model.stations:
+            s.number = self.flash_tab.registry.station_for(s.key)
+        self.flash_tab.model.set_stations(sorted(self.flash_tab.model.stations, key=lambda s: s.number))
+
+    def _show_quick_guide(self) -> None:
+        QMessageBox.information(
+            self,
+            "Hướng dẫn nhanh",
+            "1. Tab Đóng gói: chọn thư mục sketch (đã Export Compiled Binary), nhập tên, phiên bản, PSRAM,\n"
+            "   rồi bấm Tạo gói.\n"
+            "2. Tab Nạp hàng loạt: chọn gói và chế độ, cắm board, tích các trạm rồi bấm Bắt đầu.\n"
+            "   Tự chạy khi cắm: board cắm vào là chạy ngay. Bỏ qua board đã nạp: không ghi lại board đã nạp OK.\n"
+            "3. Kết quả ghi vào file CSV (File > Mở thư mục kết quả), xuất Excel bằng File > Xuất Excel.\n"
+            "4. Tab Dọn COM (Windows): dọn cổng COM của board đã rút, cố định số COM theo lỗ cắm, "
+            "dọn danh sách cổng của Add Printer.\n"
+            "5. Khóa cấu hình: đặt mật khẩu để công nhân chỉ bấm Bắt đầu và Dừng.",
+        )
+
+    def _show_about(self) -> None:
+        from importlib import metadata
+
+        try:
+            esptool = metadata.version("esptool")
+        except metadata.PackageNotFoundError:
+            esptool = "?"
+        QMessageBox.about(
+            self,
+            f"Giới thiệu {APP_NAME}",
+            f"<b>{APP_NAME}</b> {__version__}<br>Đóng gói firmware ESP32 và nạp hàng loạt.<br><br>"
+            f"esptool {esptool}<br>Giấy phép GPL-2.0-or-later.<br>"
+            "<a href='https://github.com/vuhq228/atc-esp32-flash-tool'>github.com/vuhq228/atc-esp32-flash-tool</a>",
+        )
 
     # ------------------------------------------------------------ lock
 
@@ -194,13 +318,13 @@ class MainWindow(QMainWindow):
             if locked
             else "Khóa gói, chế độ, cài đặt và tab Đóng gói bằng mật khẩu (công nhân chỉ bấm Bắt đầu/Dừng)"
         )
-        self.btn_settings.setEnabled(not locked)
         self.package_tab.setEnabled(not locked)
         self.tabs.setTabEnabled(self.tabs.indexOf(self.package_tab), not locked)
         self.tabs.setTabEnabled(self.tabs.indexOf(self.com_tab), not locked)
         if locked and self.tabs.currentWidget() is self.com_tab:
             self.tabs.setCurrentWidget(self.flash_tab)
         self.flash_tab._apply_lock_state()
+        self._sync_menus()  # shortcuts follow the lock without waiting for a menu to open
 
     def _flash_blocker(self) -> str | None:
         return "Đang dọn/cố định cổng COM: chờ xong rồi mới nạp." if self.com_tab.busy else None
@@ -214,14 +338,13 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.flash_tab)
 
     def open_settings(self) -> None:
+        if self.settings.locked:  # also reached by the Ctrl+, shortcut, whose enabled state is only synced on menu open
+            return
         self.flash_tab.auto_run_off()  # new VID:PID list would look like boards just plugged in
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
             if dlg._reset:
-                self.flash_tab.registry.reset()
-                for s in self.flash_tab.model.stations:
-                    s.number = self.flash_tab.registry.station_for(s.key)
-                self.flash_tab.model.set_stations(sorted(self.flash_tab.model.stations, key=lambda s: s.number))
+                self._renumber_stations()
             self.flash_tab.set_log_folder(self.settings.log_folder())
             self.flash_tab.scan()
             self.settings.save()
