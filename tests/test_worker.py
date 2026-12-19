@@ -34,11 +34,13 @@ def chip_info(chip="ESP32-S3", flash=16 << 20, psram="Embedded PSRAM 8MB (AP_3v3
 class FakeDevice:
     """In-memory chip. fail_writes: raise on the first N write() calls."""
 
-    def __init__(self, info: ChipInfo, fail_writes=0, fail_connect=None):
+    def __init__(self, info: ChipInfo, fail_writes=0, fail_connect=None, fail_reads=(), corrupt_write=False):
         self._info = info
         self.flash = bytearray(b"\x00" * (info.flash_size or 4 << 20))  # not erased
         self.fail_writes = fail_writes
         self.fail_connect = fail_connect
+        self.fail_reads = list(fail_reads)  # offsets whose next read fails once
+        self.corrupt_write = corrupt_write
         self.calls: list[str] = []
         self.bauds: list[int] = []
 
@@ -65,10 +67,22 @@ class FakeDevice:
             raise RuntimeError("Serial exception: timed out")
         for off, data in regions:
             self.flash[off : off + len(data)] = data
+        if self.corrupt_write:
+            self.flash[0x20] ^= 0xFF
 
     def read(self, offset, size):
-        self.calls.append("read")
+        if "read" not in self.calls[-1:]:
+            self.calls.append("read")
+        if offset in self.fail_reads:
+            self.fail_reads.remove(offset)
+            raise RuntimeError("Packet content transfer stopped")
         return bytes(self.flash[offset : offset + size])
+
+    def md5(self, offset, size):
+        import hashlib
+
+        self.calls.append("md5")
+        return hashlib.md5(self.flash[offset : offset + size]).hexdigest()
 
     def reset(self):
         self.calls.append("reset")
@@ -109,12 +123,19 @@ def test_flash_full_writes_exact_image(s3_package):
     dev = FakeDevice(chip_info())
     result, events = run(Job(port="COM7", mode=Mode.FLASH, package=s3_package.root), dev)
     assert result.ok, result.error
-    assert dev.calls == ["connect", "erase", "write", "reset", "close"]
+    assert dev.calls == ["connect", "erase", "write", "md5", "reset", "close"]
     assert bytes(dev.flash) == s3_package.targets[0].full_file.read_bytes()
     assert result.written_bytes < len(dev.flash)  # blank tail skipped
     assert result.chip["mac"] == "24:0A:C4:12:34:56"
     assert result.firmware.endswith("-esp32s3-16MB-full.bin")
-    assert [e["stage"] for e in events if e["event"] == "stage"] == ["connect", "info", "erase", "write", "reset"]
+    assert [e["stage"] for e in events if e["event"] == "stage"] == [
+        "connect",
+        "info",
+        "erase",
+        "write",
+        "verify",
+        "reset",
+    ]
 
 
 def test_flash_refuses_wrong_chip(s3_package):
@@ -202,3 +223,23 @@ def test_event_logger_progress():
     assert len(progress) == 101 and progress[-1]["percent"] == 100
     assert progress[0]["stage"] == "writing"
     assert events[-1] == {"event": "log", "text": "Hash of data verified."}
+
+
+def test_flash_verify_detects_bad_write(s3_package):
+    dev = FakeDevice(chip_info(), corrupt_write=True)
+    result, _ = run(Job(port="COM7", mode=Mode.FLASH, package=s3_package.root, bauds=(921600,)), dev)
+    assert not result.ok
+    assert "MD5" in result.error
+
+
+def test_read_retries_failed_chunk_at_lower_baud(tmp_path):
+    dev = FakeDevice(chip_info(flash=1 << 20), fail_reads=[0xB0000, 0xB0000])
+    dev.flash[:] = bytes(range(256)) * 4096
+    out = tmp_path / "dump.bin"
+    result, events = run(Job(port="COM7", mode=Mode.READ, output=out), dev)
+    assert result.ok, result.error
+    assert out.read_bytes() == bytes(dev.flash)
+    assert dev.bauds == [921600, 460800, 115200]  # reconnected twice, kept the chunks already read
+    assert result.baud == 115200
+    assert sum(1 for e in events if e["event"] == "retry") == 2
+    assert [e["percent"] for e in events if e["event"] == "progress"][-1] == 100

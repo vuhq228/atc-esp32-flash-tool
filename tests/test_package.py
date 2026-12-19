@@ -192,12 +192,13 @@ def test_backup_files_left_out_of_littlefs(tmp_path, build_factory):
     d = build_factory(data_dir=True)
     data = d.parent.parent / "data"
     (data / "index.html.bak").write_text("OLD")
+    (data / "app.js.bak_pre_density").write_text("OLDER")
     (data / "css").mkdir()
     (data / "css" / "app.css").write_text("body{}")
     res = build_package([analyze_build(d)], tmp_path / "out", opts())
     t = res.targets[0]
     fs = t.full_file.read_bytes()[0x290000 : 0x290000 + 64]
-    assert b"OLD" not in fs and b"body{}" in fs and b"<h1>ATC</h1>" in fs
+    assert b"OLD" not in fs and b"OLDER" not in fs and b"body{}" in fs and b"<h1>ATC</h1>" in fs
     assert any("index.html.bak" in n for n in t.notes)
 
 

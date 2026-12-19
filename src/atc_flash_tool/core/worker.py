@@ -15,6 +15,7 @@ Every job ends with exactly one "result" event.
 
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -230,7 +231,7 @@ def _run(job: Job, device_factory: Callable[[], Device], emit: Emit, result: Job
             elif job.mode is Mode.FLASH:
                 _flash_full(dev, info, manifest, emit, result)
             elif job.mode is Mode.READ:
-                _read_full(dev, info, job.output, emit, result)
+                dev = _read_full(job, dev, info, emit, result, lambda b: _connect(job, device_factory, emit, b))
 
             if job.reset_after and job.mode is not Mode.READ:
                 emit({"event": "stage", "stage": "reset"})
@@ -288,14 +289,63 @@ def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
     emit({"event": "stage", "stage": "write", "bytes": result.written_bytes, "regions": len(regions)})
     dev.write(regions)
 
+    # Whole-chip check: MD5 computed on the chip over the full image size must
+    # match the package. Also covers the blank regions that were not written.
+    emit({"event": "stage", "stage": "verify"})
+    expected = hashlib.md5(image).hexdigest()
+    got = dev.md5(0, len(image)).lower()
+    if got != expected:
+        raise JobError(
+            f"kiểm tra sau khi nạp: MD5 flash {got} khác gói {expected}",
+            "Nạp lại; nếu vẫn lỗi, kiểm tra cáp USB và nguồn.",
+        )
 
-def _read_full(dev: Device, info: ChipInfo, output: Path, emit: Emit, result: JobResult) -> None:
+
+READ_CHUNK = 0x10000
+READ_RETRIES = 4
+
+
+def _read_full(
+    job: Job, dev: Device, info: ChipInfo, emit: Emit, result: JobResult, reconnect: Callable[[int], Device]
+) -> Device:
+    """Read the whole flash in 64 KB chunks. A failed chunk is read again after
+    reconnecting at the next lower baud; finished chunks are kept.
+
+    Returns the device in use (it may have been replaced by a reconnect).
+    """
     if not info.flash_size:
         raise JobError("không đọc được dung lượng flash của chip")
-    emit({"event": "stage", "stage": "read", "bytes": info.flash_size})
-    data = dev.read(0, info.flash_size)
-    output = Path(output)
+    size = info.flash_size
+    emit({"event": "stage", "stage": "read", "bytes": size})
+    out = bytearray()
+    bauds = list(job.bauds)
+    baud_idx = bauds.index(result.baud) if result.baud in bauds else 0
+    last_percent = -1
+    while len(out) < size:
+        off = len(out)
+        n = min(READ_CHUNK, size - off)
+        for attempt in range(READ_RETRIES + 1):
+            try:
+                chunk = dev.read(off, n)
+                if len(chunk) != n:
+                    raise RuntimeError(f"đọc 0x{off:X}: nhận {len(chunk)} byte, cần {n}")
+                break
+            except Exception as e:
+                if attempt == READ_RETRIES:
+                    raise
+                baud_idx = min(baud_idx + 1, len(bauds) - 1)
+                emit({"event": "retry", "text": f"đọc lỗi ở 0x{off:X} ({e}), đọc lại ở {bauds[baud_idx]} baud"})
+                dev.close()
+                dev = reconnect(bauds[baud_idx])
+                result.baud = bauds[baud_idx]
+        out += chunk
+        percent = 100 * len(out) // size
+        if percent != last_percent:
+            last_percent = percent
+            emit({"event": "progress", "stage": "reading", "percent": percent})
+    output = Path(job.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(data)
+    output.write_bytes(bytes(out))
     result.output = str(output)
-    result.written_bytes = len(data)
+    result.written_bytes = len(out)
+    return dev

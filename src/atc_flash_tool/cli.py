@@ -227,7 +227,7 @@ def _text_event(ev: dict) -> str | None:
             f"Secure Boot {'BẬT' if ev['secure_boot'] else 'tắt'}"
         )
     if kind == "progress":
-        return f"   {ev['stage']} {ev['percent']}%" if ev["percent"] % 10 == 0 else None
+        return f"   {ev['stage']} {ev['percent']}%" if ev["percent"] % 5 == 0 else None
     if kind in ("warning", "retry"):
         return f"   [CẢNH BÁO] {ev['text']}"
     if kind == "result":
@@ -251,7 +251,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
         else:
             print(json.dumps(ev, ensure_ascii=False), flush=True)
 
-    esplog.install(emit if not args.text else (lambda ev: None))
+    # In text mode only esptool's progress bars are shown (as percentages), not its log lines.
+    esplog.install(emit if not args.text else (lambda ev: emit(ev) if ev["event"] == "progress" else None))
     job = Job(
         port=args.port,
         mode=Mode(args.mode),

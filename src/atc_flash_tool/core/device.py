@@ -38,6 +38,7 @@ class Device(Protocol):
     def erase_all(self) -> None: ...
     def write(self, regions: list[tuple[int, bytes]]) -> None: ...
     def read(self, offset: int, size: int) -> bytes: ...
+    def md5(self, offset: int, size: int) -> str: ...
     def reset(self) -> None: ...
     def close(self) -> None: ...
 
@@ -102,9 +103,12 @@ class EsptoolDevice:
         write_flash(self.esp, regions, flash_mode="keep", flash_freq="keep", flash_size="keep")
 
     def read(self, offset: int, size: int) -> bytes:
-        from esptool.cmds import read_flash
+        # The stub checks an MD5 of every read before returning it.
+        return self.esp.read_flash(offset, size)
 
-        return read_flash(self.esp, offset, size)
+    def md5(self, offset: int, size: int) -> str:
+        """MD5 of a flash region, computed on the chip (fast, nothing is transferred)."""
+        return self.esp.flash_md5sum(offset, size)
 
     def reset(self) -> None:
         from esptool.cmds import reset_chip
