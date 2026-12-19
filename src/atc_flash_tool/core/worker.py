@@ -286,7 +286,15 @@ def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
     dev.erase_all()
     regions = nonblank_regions(image)
     result.written_bytes = sum(len(d) for _, d in regions)
-    emit({"event": "stage", "stage": "write", "bytes": result.written_bytes, "regions": len(regions)})
+    # esptool reports progress per region; the GUI combines them using these sizes
+    emit(
+        {
+            "event": "stage",
+            "stage": "write",
+            "bytes": result.written_bytes,
+            "regions": [{"offset": o, "size": len(d)} for o, d in regions],
+        }
+    )
     dev.write(regions)
 
     # Whole-chip check: MD5 computed on the chip over the full image size must
@@ -308,8 +316,13 @@ READ_RETRIES = 4
 def _read_full(
     job: Job, dev: Device, info: ChipInfo, emit: Emit, result: JobResult, reconnect: Callable[[int], Device]
 ) -> Device:
-    """Read the whole flash in 64 KB chunks. A failed chunk is read again after
-    reconnecting at the next lower baud; finished chunks are kept.
+    """Read the whole flash in 64 KB chunks.
+
+    A failed chunk is read again after reconnecting at the next lower baud;
+    chunks already read are kept. Once the bad chunk is through, the link goes
+    back to the starting baud (on CP210x the failures depend on the data, so one
+    bad spot should not slow down the rest of the read). After every reconnect
+    the MAC is checked, so a board swapped mid-read is caught.
 
     Returns the device in use (it may have been replaced by a reconnect).
     """
@@ -319,8 +332,30 @@ def _read_full(
     emit({"event": "stage", "stage": "read", "bytes": size})
     out = bytearray()
     bauds = list(job.bauds)
-    baud_idx = bauds.index(result.baud) if result.baud in bauds else 0
+    start_idx = bauds.index(result.baud) if result.baud in bauds else 0
+    baud_idx = start_idx
     last_percent = -1
+
+    def relink(idx: int) -> Device:
+        nonlocal dev
+        dev.close()
+        for attempt in range(READ_RETRIES):
+            try:
+                new = reconnect(bauds[idx])
+            except Exception as e:
+                if attempt == READ_RETRIES - 1:
+                    raise
+                emit({"event": "retry", "text": f"kết nối lại lỗi ({e}), thử lại"})
+                time.sleep(0.5)
+                continue
+            mac = new.info().mac
+            if mac != info.mac:
+                new.close()
+                raise JobError(f"board đã bị thay giữa chừng (MAC {mac}, lúc đầu {info.mac})")
+            result.baud = bauds[idx]
+            return new
+        raise JobError("không kết nối lại được")  # pragma: no cover
+
     while len(out) < size:
         off = len(out)
         n = min(READ_CHUNK, size - off)
@@ -330,15 +365,19 @@ def _read_full(
                 if len(chunk) != n:
                     raise RuntimeError(f"đọc 0x{off:X}: nhận {len(chunk)} byte, cần {n}")
                 break
+            except JobError:
+                raise
             except Exception as e:
                 if attempt == READ_RETRIES:
                     raise
                 baud_idx = min(baud_idx + 1, len(bauds) - 1)
                 emit({"event": "retry", "text": f"đọc lỗi ở 0x{off:X} ({e}), đọc lại ở {bauds[baud_idx]} baud"})
-                dev.close()
-                dev = reconnect(bauds[baud_idx])
-                result.baud = bauds[baud_idx]
+                dev = relink(baud_idx)
         out += chunk
+        if baud_idx != start_idx and len(out) < size:
+            baud_idx = start_idx
+            emit({"event": "log", "text": f"qua đoạn lỗi, quay lại {bauds[baud_idx]} baud"})
+            dev = relink(baud_idx)
         percent = 100 * len(out) // size
         if percent != last_percent:
             last_percent = percent

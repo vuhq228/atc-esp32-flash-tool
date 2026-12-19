@@ -239,7 +239,21 @@ def test_read_retries_failed_chunk_at_lower_baud(tmp_path):
     result, events = run(Job(port="COM7", mode=Mode.READ, output=out), dev)
     assert result.ok, result.error
     assert out.read_bytes() == bytes(dev.flash)
-    assert dev.bauds == [921600, 460800, 115200]  # reconnected twice, kept the chunks already read
-    assert result.baud == 115200
+    # two failures at 0xB0000 -> 460800 then 115200; once through, back to 921600
+    assert dev.bauds == [921600, 460800, 115200, 921600]
+    assert result.baud == 921600
     assert sum(1 for e in events if e["event"] == "retry") == 2
     assert [e["percent"] for e in events if e["event"] == "progress"][-1] == 100
+
+
+def test_read_detects_swapped_board(tmp_path):
+    dev = FakeDevice(chip_info(flash=1 << 20), fail_reads=[0x20000])
+    macs = iter(["24:0A:C4:12:34:56", "24:0A:C4:99:99:99"])
+
+    def info():
+        return chip_info(flash=1 << 20, mac=next(macs))
+
+    dev.info = info
+    result, _ = run(Job(port="COM7", mode=Mode.READ, output=tmp_path / "d.bin"), dev)
+    assert not result.ok
+    assert "bị thay" in result.error
