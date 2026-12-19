@@ -399,8 +399,16 @@ def _flash_keep(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
     result.written_bytes = sum(len(d) for _, d in writes)
     if erases:
         emit({"event": "stage", "stage": "erase", "regions": [{"offset": o, "size": n} for o, n in erases]})
+        skipped_blank = 0
         for off, size in erases:
+            # A board updated before with the same layout is often blank there already:
+            # checking an MD5 on the chip takes far less time than erasing.
+            if dev.md5(off, size).lower() == hashlib.md5(b"\xff" * size).hexdigest():
+                skipped_blank += size
+                continue
             dev.erase_region(off, size)
+        if skipped_blank:
+            emit({"event": "note", "text": f"{skipped_blank // 1024} KB đã trống sẵn, không cần xóa"})
     emit(
         {
             "event": "stage",

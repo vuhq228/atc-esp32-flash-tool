@@ -368,3 +368,14 @@ def test_update_never_writes_preloaded_nvs(tmp_path):
     result, _ = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
     assert result.ok, result.error
     assert bytes(dev.flash[0x9000:0x9010]) == b"NVS-WIFI-SECRET!"
+
+
+def test_update_skips_erasing_blank_regions(tmp_path):
+    pkg = _s3_pkg(tmp_path, "a", "1.0")
+    dev = FakeDevice(chip_info())
+    run(Job(port="COM44", mode=Mode.FLASH, package=pkg.root), dev)
+    dev.calls.clear()
+    result, events = run(Job(port="COM44", mode=Mode.UPDATE, package=pkg.root), dev)
+    assert result.ok, result.error
+    assert "erase_region" not in dev.calls  # LittleFS tail is already blank after the first flash
+    assert any(e["event"] == "note" and "trống sẵn" in e["text"] for e in events)
