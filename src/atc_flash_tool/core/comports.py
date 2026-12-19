@@ -142,9 +142,9 @@ def attach_parents(devices: list[ComDevice], parents: list[tuple[str, str]] | No
     """
     if parents is None:
         parents = _usb_parents({(d.vid, d.pid) for d in devices if d.child_prefix and d.vid and d.pid})
-    by_prefix = dict((prefix, parent_id) for parent_id, prefix in parents)
+    by_prefix = {prefix.lower(): parent_id for parent_id, prefix in parents}
     for d in devices:
-        parent_id = by_prefix.get(d.child_prefix or "")
+        parent_id = by_prefix.get((d.child_prefix or "").lower())
         if parent_id:
             d.parent_id = parent_id
             last = parent_id.split("\\")[2]
@@ -365,7 +365,9 @@ def _present_ids() -> set[str]:
         "$ErrorActionPreference = 'Stop'; "
         "ConvertTo-Json -InputObject @(Get-PnpDevice -PresentOnly | ForEach-Object { $_.InstanceId }) -Compress"
     ).strip()
-    data = json.loads(out) if out else []
+    if not out:  # a PC always has devices plugged in: an empty answer means the query failed
+        raise RuntimeError("Windows trả về danh sách thiết bị đang cắm rỗng")
+    data = json.loads(out)
     return {str(x).upper() for x in ([data] if isinstance(data, str) else data)}
 
 
@@ -376,18 +378,30 @@ def remove_hidden(instance_ids: list[str]) -> list[dict]:
     Windows releases the COM number of a removed device (checked on a CH343 port);
     a number still reserved afterwards with no device left is released with ComDBReleasePort.
     """
-    results = []
+    results: list[dict] = []
+
+    def refuse(ids: list[str], why: str) -> list[dict]:
+        return [{"instance_id": iid, "ok": False, "skipped": True, "error": why} for iid in ids]
+
     try:
         present_now = _present_ids()
+        hidden_ports = {d.instance_id.upper() for d in list_com_devices() if not d.present}
     except Exception as e:
-        return [
-            {"instance_id": iid, "ok": False, "skipped": True, "error": f"không kiểm được trạng thái cắm: {e}"}
-            for iid in instance_ids
-        ]
+        return refuse(instance_ids, f"không kiểm được trạng thái cắm: {e}")
     removed_ports: list[int] = []
     removed_parents: set[str] = set()
-    for iid in instance_ids:
+    for n, iid in enumerate(instance_ids):
         entry: dict = {"instance_id": iid}
+        if iid.upper() not in hidden_ports:
+            entry.update(ok=False, skipped=True, error="không phải cổng COM đang ẩn, không gỡ")
+            results.append(entry)
+            continue
+        if n and n % 5 == 0:  # a board may be plugged in while the list is processed
+            try:
+                present_now = _present_ids()
+            except Exception as e:
+                results.extend(refuse(instance_ids[n:], f"không kiểm được trạng thái cắm: {e}"))
+                break
         if iid.upper() in present_now:
             entry.update(ok=False, skipped=True, error="đang cắm, không gỡ")
             results.append(entry)
@@ -397,7 +411,7 @@ def remove_hidden(instance_ids: list[str]) -> list[dict]:
         parent = _parent_of(iid)
         if parent and parent.upper() in present_now:
             parent = None  # the board is plugged in: only this stale child goes
-        if parent and parent in removed_parents:
+        if parent and parent.upper() in removed_parents:
             entry.update(ok=True, port=port, note="đã gỡ cùng thiết bị cha")
             if port and (m := _COM.search(port)):
                 removed_ports.append(int(m.group(1)))
@@ -410,7 +424,7 @@ def remove_hidden(instance_ids: list[str]) -> list[dict]:
         proc = subprocess.run(cmd, capture_output=True, timeout=60, creationflags=flags)
         text = proc.stdout.decode("utf-8", errors="replace").strip() or proc.stderr.decode(errors="replace").strip()
         if parent and proc.returncode == 0:
-            removed_parents.add(parent)
+            removed_parents.add(parent.upper())
             entry["parent"] = parent
         entry.update(ok=proc.returncode == 0, exit_code=proc.returncode, output=text[-300:], port=port)
         if entry["ok"] and port:
@@ -436,7 +450,7 @@ def _parent_of(instance_id: str) -> str | None:
     if not (d.child_prefix and d.vid and d.pid):
         return None
     for parent_id, prefix in _usb_parents({(d.vid, d.pid)}):
-        if prefix == d.child_prefix:
+        if prefix.lower() == d.child_prefix.lower():
             return parent_id
     return None
 

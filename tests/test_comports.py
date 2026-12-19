@@ -92,8 +92,34 @@ def test_composite_child_gets_serial_and_parent_from_parent_prefix():
     other = parse_device(_raw("USB\\VID_303A&PID_1001&MI_00\\7&ffff&0&0000", False, "COM13"))
     attach_parents(
         [child, other],
-        [("USB\\VID_303A&PID_1001\\AABBCCDDEEFF", "7&2a1b3c&0"), ("USB\\VID_303A&PID_1001\\5&1&0&2", "7&ffff&0")],
+        [("USB\\VID_303A&PID_1001\\AABBCCDDEEFF", "7&2A1B3C&0"), ("USB\\VID_303A&PID_1001\\5&1&0&2", "7&ffff&0")],
     )
     assert child.serial == "AABBCCDDEEFF" and child.parent_id == "USB\\VID_303A&PID_1001\\AABBCCDDEEFF"
     assert other.serial is None  # parent id made from the socket: no serial
     assert "303A:1001" in pin_targets([child], USB_IDS)
+
+
+def test_remove_hidden_refuses_unreadable_state_and_non_hidden_ids(monkeypatch):
+    from atc_flash_tool.core import comports
+
+    calls = []
+    monkeypatch.setattr(comports.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    hidden = "USB\\VID_1A86&PID_55D3\\AAA"
+    plugged = "USB\\VID_1A86&PID_55D3\\BBB"
+
+    def empty():
+        raise RuntimeError("rỗng")
+
+    monkeypatch.setattr(comports, "_present_ids", empty)
+    res = comports.remove_hidden([hidden])
+    assert not res[0]["ok"] and res[0]["skipped"]
+
+    monkeypatch.setattr(comports, "_present_ids", lambda: {plugged.upper()})
+    monkeypatch.setattr(
+        comports,
+        "list_com_devices",
+        lambda: [parse_device(_raw(hidden, False, "COM4")), parse_device(_raw(plugged, True, "COM44"))],
+    )
+    res = comports.remove_hidden([plugged, "USB\\VID_0000&PID_0000\\ZZZ"])
+    assert all(r["skipped"] and not r["ok"] for r in res)
+    assert calls == []  # pnputil never ran
