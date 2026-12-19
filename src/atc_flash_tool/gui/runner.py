@@ -26,7 +26,24 @@ def worker_command(job: Job) -> list[str]:
         cmd += ["--baud", str(b)]
     if not job.reset_after:
         cmd.append("--no-reset")
+    if job.skip_macs:
+        cmd += ["--skip-macs", str(skip_file)] if (skip_file := _skip_file(job.skip_macs)) else []
     return cmd
+
+
+def _skip_file(macs: frozenset[str]) -> Path | None:
+    """MAC list for the worker, in a file: 1000 boards would not fit on a command line."""
+    import hashlib
+    import tempfile
+
+    text = "\n".join(sorted(macs))
+    path = Path(tempfile.gettempdir()) / f"atc-flash-skip-{hashlib.sha1(text.encode()).hexdigest()[:12]}.txt"
+    try:
+        if not path.exists():
+            path.write_text(text, encoding="utf-8")
+    except OSError:
+        return None
+    return path
 
 
 class WorkerProcess(QObject):

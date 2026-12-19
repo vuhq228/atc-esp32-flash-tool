@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QTabWidget,
+    QWidget,
 )
 
 from .. import __version__
@@ -47,15 +49,25 @@ class SettingsDialog(QDialog):
         self.timeout.setValue(settings.job_timeout_s)
         form.addRow("Hết giờ mỗi board:", self.timeout)
         row = QHBoxLayout()
+        self.logs = QLineEdit(str(settings.log_folder()))
+        row.addWidget(self.logs, 1)
+        btn = QPushButton("Chọn...")
+        btn.clicked.connect(lambda: self._choose_dir(self.logs, "Thư mục lưu kết quả (CSV)"))
+        row.addWidget(btn)
+        form.addRow("Lưu kết quả CSV vào:", row)
+        row = QHBoxLayout()
         self.dump = QLineEdit(str(settings.dump_folder()))
         row.addWidget(self.dump, 1)
         btn = QPushButton("Chọn...")
-        btn.clicked.connect(self._choose_dump)
+        btn.clicked.connect(lambda: self._choose_dir(self.dump, "Thư mục lưu bản đọc"))
         row.addWidget(btn)
         form.addRow("Lưu bản đọc full flash vào:", row)
         self.usb = QPlainTextEdit("\n".join(f"{k} {v}" for k, v in settings.usb_ids.items()))
         self.usb.setToolTip("Mỗi dòng: VID:PID và tên, ví dụ 10C4:EA60 CP210x")
         form.addRow("Chip USB-UART (VID:PID tên):", self.usb)
+        btn = QPushButton("Đặt mật khẩu khóa cấu hình...")
+        btn.clicked.connect(lambda: ask_new_password(self, self.settings))
+        form.addRow("", btn)
         btn = QPushButton("Đánh số lại các trạm")
         btn.setToolTip("Quên vị trí USB đã gán; trạm được đánh số lại theo thứ tự cắm")
         btn.clicked.connect(self._reset_stations)
@@ -66,10 +78,10 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
-    def _choose_dump(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Thư mục lưu bản đọc", self.dump.text())
+    def _choose_dir(self, edit: QLineEdit, title: str) -> None:
+        path = QFileDialog.getExistingDirectory(self, title, edit.text())
         if path:
-            self.dump.setText(path)
+            edit.setText(path)
 
     def _reset_stations(self) -> None:
         self._reset = True
@@ -97,10 +109,26 @@ class SettingsDialog(QDialog):
         s.max_parallel = self.parallel.value()
         s.job_timeout_s = self.timeout.value()
         s.dump_dir = self.dump.text().strip()
+        s.log_dir = self.logs.text().strip()
         s.usb_ids = usb
         if self._reset:
             s.stations = {}
         super().accept()
+
+
+def ask_new_password(parent, settings: Settings) -> bool:
+    pw, ok = QInputDialog.getText(parent, "Mật khẩu khóa cấu hình", "Mật khẩu mới:", QLineEdit.EchoMode.Password)
+    if not ok:
+        return False
+    if len(pw) < 4:
+        QMessageBox.warning(parent, "Mật khẩu", "Mật khẩu cần ít nhất 4 ký tự.")
+        return False
+    again, ok = QInputDialog.getText(parent, "Mật khẩu khóa cấu hình", "Nhập lại:", QLineEdit.EchoMode.Password)
+    if not ok or again != pw:
+        QMessageBox.warning(parent, "Mật khẩu", "Hai lần nhập không giống nhau.")
+        return False
+    settings.set_password(pw)
+    return True
 
 
 class MainWindow(QMainWindow):
@@ -117,20 +145,61 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.flash_tab, "Nạp hàng loạt")
         self.tabs.setCurrentWidget(self.flash_tab)
         self.setCentralWidget(self.tabs)
-        btn = QPushButton("Cài đặt")
-        btn.clicked.connect(self.open_settings)
-        self.tabs.setCornerWidget(btn)
+        corner = QWidget()
+        row = QHBoxLayout(corner)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.btn_lock = QPushButton()
+        self.btn_lock.clicked.connect(self.toggle_lock)
+        row.addWidget(self.btn_lock)
+        self.btn_settings = QPushButton("Cài đặt")
+        self.btn_settings.clicked.connect(self.open_settings)
+        row.addWidget(self.btn_settings)
+        self.tabs.setCornerWidget(corner)
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
         self.flash_tab.counts_changed.connect(self.status.setText)
         self.flash_tab._update_counts()
         self.package_tab.use_package.connect(self._use_package)
+        self._apply_lock()
+
+    # ------------------------------------------------------------ lock
+
+    def toggle_lock(self) -> None:
+        s = self.settings
+        if s.locked:
+            pw, ok = QInputDialog.getText(self, "Mở khóa cấu hình", "Mật khẩu:", QLineEdit.EchoMode.Password)
+            if not ok:
+                return
+            if not s.check_password(pw):
+                QMessageBox.warning(self, "Mở khóa cấu hình", "Sai mật khẩu.")
+                return
+            s.locked = False
+        else:
+            if not s.lock_hash and not ask_new_password(self, s):
+                return
+            s.locked = True
+        self._apply_lock()
+        self.settings.save()
+
+    def _apply_lock(self) -> None:
+        locked = self.settings.locked
+        self.btn_lock.setText("Mở khóa" if locked else "Khóa cấu hình")
+        self.btn_lock.setToolTip(
+            "Nhập mật khẩu để đổi gói, chế độ, cài đặt"
+            if locked
+            else "Khóa gói, chế độ, cài đặt và tab Đóng gói bằng mật khẩu (công nhân chỉ bấm Bắt đầu/Dừng)"
+        )
+        self.btn_settings.setEnabled(not locked)
+        self.package_tab.setEnabled(not locked)
+        self.tabs.setTabEnabled(self.tabs.indexOf(self.package_tab), not locked)
+        self.flash_tab._apply_lock_state()
 
     def _use_package(self, path: Path) -> None:
         if self.flash_tab.set_package(path):
             self.tabs.setCurrentWidget(self.flash_tab)
 
     def open_settings(self) -> None:
+        self.flash_tab.auto_run_off()  # new VID:PID list would look like boards just plugged in
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
             if dlg._reset:
@@ -138,6 +207,7 @@ class MainWindow(QMainWindow):
                 for s in self.flash_tab.model.stations:
                     s.number = self.flash_tab.registry.station_for(s.key)
                 self.flash_tab.model.set_stations(sorted(self.flash_tab.model.stations, key=lambda s: s.number))
+            self.flash_tab.set_log_folder(self.settings.log_folder())
             self.flash_tab.scan()
             self.settings.save()
 
@@ -152,6 +222,15 @@ class MainWindow(QMainWindow):
             self.flash_tab.stop_all()
         self.package_tab.wait_idle()
         self.flash_tab.stop_scanning()
+        self.flash_tab.auto_run_off()
+        if not self.flash_tab.flush_rows():
+            saved = self.flash_tab.save_unsaved_elsewhere()
+            QMessageBox.warning(
+                self,
+                APP_NAME,
+                "File kết quả vẫn đang bị khóa (mở trong Excel?), các dòng chưa ghi được "
+                + (f"đã lưu riêng vào:\n{saved}" if saved else "KHÔNG lưu được; hãy chụp lại bảng trước khi đóng."),
+            )
         try:
             self.settings.save()
         except OSError:

@@ -7,8 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QBrush, QColor, QGuiApplication
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -34,6 +34,7 @@ from ..core.chips import format_size
 from ..core.package import PackageError, load_manifest, verify_package
 from ..core.worker import MODE_LABEL, Job, Mode
 from .ports import PortInfo, StationRegistry, filter_ports, list_ports, usb_chip_name
+from .results import ResultLog, done_macs, export_xlsx, package_label, result_row, write_rows
 from .runner import WorkerProcess, output_path
 from .settings import Settings
 from .station import MAX_LOG_LINES, StationState, Status
@@ -52,12 +53,14 @@ MODE_TIP = {
 NEEDS_PACKAGE = (Mode.UPDATE, Mode.FLASH)
 DESTRUCTIVE = (Mode.FLASH, Mode.ERASE)
 WRITES = (Mode.UPDATE, Mode.FLASH, Mode.ERASE)
+REPLUG_S = 1.5  # a port gone at least this long and back is a new board
 
 _NO_PARENT = QModelIndex()
 
 COLOR_OK = QColor("#d8f3dc")
 COLOR_ERROR = QColor("#ffd6d6")
 COLOR_RUNNING = QColor("#fff4cc")
+COLOR_SKIPPED = QColor("#e3e8f5")
 COLOR_GONE = QColor("#9a9a9a")
 
 
@@ -71,6 +74,7 @@ class Station:
     state: StationState = field(default_factory=StationState)
     worker: WorkerProcess | None = None
     pending: Job | None = None
+    gone_since: float | None = None  # when the port disappeared (auto-run waits for a real replug)
 
     @property
     def busy(self) -> bool:
@@ -135,7 +139,12 @@ class StationModel(QAbstractTableModel):
             if col == COL_PORT:
                 return f"{s.port.description}\nVị trí USB: {s.port.location or '?'}"
         if role == Qt.ItemDataRole.BackgroundRole:
-            color = {Status.OK: COLOR_OK, Status.ERROR: COLOR_ERROR, Status.RUNNING: COLOR_RUNNING}.get(st.status)
+            color = {
+                Status.OK: COLOR_OK,
+                Status.ERROR: COLOR_ERROR,
+                Status.RUNNING: COLOR_RUNNING,
+                Status.SKIPPED: COLOR_SKIPPED,
+            }.get(st.status)
             return QBrush(color) if color else None
         if role == Qt.ItemDataRole.ForegroundRole and not s.connected:
             return QBrush(COLOR_GONE)
@@ -237,7 +246,16 @@ class FlashTab(QWidget):
         self.queue: list[Station] = []
         self.session_ok = 0
         self.session_err = 0
-        self._job_mode: Mode | None = None
+        self.session_skipped = 0
+        self.result_log = ResultLog(settings.log_folder(), time.time())
+        self._rows: list[dict[str, str]] = []  # every row of the session (Excel export)
+        self._unsaved_rows: list[dict[str, str]] = []  # CSV locked (open in Excel): retried every few seconds
+        self._csv_error = ""
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setInterval(5000)
+        self._retry_timer.timeout.connect(self.flush_rows)
+        self.auto_run = False
+        self._skip_macs: frozenset[str] = frozenset()
         self._dirty: set[int] = set()
         self._shown_log: tuple[int, int] | None = None  # (station id, lines shown)
         self._flush_timer = QTimer(self)
@@ -245,6 +263,7 @@ class FlashTab(QWidget):
         self._flush_timer.setInterval(150)
         self._flush_timer.timeout.connect(self._flush)
         self._build_ui()
+        self._apply_lock_state()
         # Listing ports can take 300 ms on Windows: do it off the GUI thread.
         self.scanner = PortScanner(self.port_lister, self)
         self.scanner.ports_found.connect(self.apply_ports)
@@ -264,9 +283,9 @@ class FlashTab(QWidget):
         self.pkg_edit.setReadOnly(True)
         self.pkg_edit.setPlaceholderText("Chọn thư mục gói (có manifest.json) do tab Đóng gói tạo")
         row.addWidget(self.pkg_edit, 1)
-        btn = QPushButton("Chọn gói...")
-        btn.clicked.connect(self._choose_package)
-        row.addWidget(btn)
+        self.btn_pkg = QPushButton("Chọn gói...")
+        self.btn_pkg.clicked.connect(self._choose_package)
+        row.addWidget(self.btn_pkg)
         lay.addLayout(row)
         self.pkg_info = QLabel("Chưa chọn gói")
         self.pkg_info.setWordWrap(True)
@@ -309,6 +328,27 @@ class FlashTab(QWidget):
         for w in (self.btn_start, self.btn_stop, self.btn_scan, self.btn_all, self.btn_none, self.btn_clear):
             row.addWidget(w)
         row.addWidget(self.chk_all_ports)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        row = QHBoxLayout()
+        self.chk_auto = QCheckBox("Tự chạy khi cắm")
+        self.chk_auto.setToolTip("Board cắm vào trạm là chạy ngay chế độ đang chọn, không hỏi lại")
+        self.chk_auto.toggled.connect(self._toggle_auto)
+        row.addWidget(self.chk_auto)
+        self.chk_skip = QCheckBox("Bỏ qua board đã nạp")
+        self.chk_skip.setToolTip("Board có MAC đã nạp OK trong các file kết quả thì không ghi lại, báo BỎ QUA")
+        self.chk_skip.setChecked(self.settings.skip_done)
+        self.chk_skip.toggled.connect(lambda on: setattr(self.settings, "skip_done", on))
+        row.addWidget(self.chk_skip)
+        self.btn_excel = QPushButton("Xuất Excel")
+        self.btn_excel.clicked.connect(self.export_excel)
+        row.addWidget(self.btn_excel)
+        self.btn_logs = QPushButton("Mở thư mục kết quả")
+        self.btn_logs.clicked.connect(self._open_log_folder)
+        row.addWidget(self.btn_logs)
+        self.lock_label = QLabel()
+        row.addWidget(self.lock_label)
         row.addStretch(1)
         lay.addLayout(row)
 
@@ -415,15 +455,23 @@ class FlashTab(QWidget):
         ports = filter_ports(all_ports, self.settings.usb_ids, self.settings.show_all_ports)
         by_key = {p.station_key: p for p in ports}
         changed = False
+        plugged: list[Station] = []  # boards that were just plugged in (for “Tự chạy khi cắm”)
+        now = time.monotonic()
         known = {s.key: s for s in self.model.stations}
         for key, port in by_key.items():
             s = known.get(key)
             if s is None:
                 s = Station(key=key, number=self.registry.station_for(key), port=port)
                 self.model.stations.append(s)
+                plugged.append(s)
                 changed = True
             elif not s.connected or s.port != port:
+                # A port that blinks out for less than REPLUG_S is the chip resetting
+                # (native USB), not a new board.
+                if not s.connected and s.gone_since is not None and now - s.gone_since >= REPLUG_S:
+                    plugged.append(s)
                 s.connected = True
+                s.gone_since = None
                 s.port = port
                 changed = True
         stations = []
@@ -431,12 +479,13 @@ class FlashTab(QWidget):
             if s.key not in by_key:
                 if s.busy:
                     pass  # native USB re-enumerates while resetting; keep the job going
-                elif s.state.status is Status.IDLE:
+                elif s.state.status is Status.IDLE and not s.connected and now - (s.gone_since or now) >= REPLUG_S:
                     changed = True
-                    continue  # nothing to show: drop the row
+                    continue  # unplugged for good, nothing to show: drop the row
                 elif s.connected:
                     s.connected = False
                     s.checked = False
+                    s.gone_since = now
                     changed = True
             stations.append(s)
         if changed:
@@ -447,6 +496,12 @@ class FlashTab(QWidget):
                 self.table.selectRow(stations.index(current))
             self.settings.stations = dict(self.registry.assigned)
             self._update_counts()
+        if self.auto_run and plugged:
+            ready = [s for s in plugged if not s.busy]
+            for s in ready:
+                s.checked = True
+            if ready:
+                self.start(ready, confirm=False)
 
     def remove_unplugged(self) -> None:
         self.model.set_stations([s for s in self.model.stations if s.connected or s.busy])
@@ -478,6 +533,12 @@ class FlashTab(QWidget):
         if mode in NEEDS_PACKAGE and self.manifest is None:
             QMessageBox.warning(self, "Nạp hàng loạt", "Chế độ này cần gói firmware: bấm “Chọn gói...”.")
             return False
+        if mode in NEEDS_PACKAGE and self.manifest is not None:
+            problems = verify_package(self.manifest)
+            if problems:
+                self.auto_run_off()
+                QMessageBox.warning(self, "Nạp hàng loạt", "Gói bị thay đổi sau khi chọn:\n" + "\n".join(problems))
+                return False
         if confirm and mode in WRITES:
             names = "\n".join(
                 f"  Trạm {s.number}: {s.port.device} ({usb_chip_name(s.port, self.settings.usb_ids)})" for s in stations
@@ -492,6 +553,9 @@ class FlashTab(QWidget):
             if ans != QMessageBox.StandardButton.Yes:
                 return False
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        self._skip_macs = frozenset()
+        if self.settings.skip_done and mode in NEEDS_PACKAGE:
+            self._skip_macs = frozenset(done_macs(self.result_log.folder, package_label(self.manifest)))
         for s in stations:
             s.state.status = Status.QUEUED
             s.state.message = ""
@@ -502,7 +566,7 @@ class FlashTab(QWidget):
         return True
 
     def _make_job(self, s: Station, mode: Mode, stamp: str) -> Job:
-        job = Job(port=s.port.device, mode=mode, bauds=tuple(self.settings.bauds))
+        job = Job(port=s.port.device, mode=mode, bauds=tuple(self.settings.bauds), skip_macs=self._skip_macs)
         if mode in NEEDS_PACKAGE and self.manifest:
             job.package = Path(self.manifest["_root"])
         if mode is Mode.READ:
@@ -557,14 +621,146 @@ class FlashTab(QWidget):
             if res.get("ok"):
                 self.session_ok += 1
                 self._rename_dump(s, res)
+            elif res.get("skipped"):
+                self.session_skipped += 1
             else:
                 self.session_err += 1
+        mode = s.pending.mode if s.pending else self.mode
+        self._record(
+            result_row(
+                station=s.number,
+                port=s.port.device,
+                usb_chip=usb_chip_name(s.port, self.settings.usb_ids),
+                mode=mode,
+                result=res,
+                package=self.manifest if mode in NEEDS_PACKAGE else None,
+            )
+        )
         s.worker = None
         if s in self.model.stations:
             self.model.refresh(s)
         if s is self._current_station():
             self._show_log()
         self._pump()
+
+    def _record(self, row: dict[str, str]) -> None:
+        self._rows.append(row)
+        self._unsaved_rows.append(row)
+        self.flush_rows()
+
+    def flush_rows(self) -> bool:
+        """Write rows the CSV could not take yet. True when nothing is left unsaved."""
+        if not self._unsaved_rows:
+            return True
+        try:
+            for r in list(self._unsaved_rows):
+                self.result_log.append(r)
+                self._unsaved_rows.pop(0)
+            self._csv_error = ""
+        except OSError as e:
+            self._csv_error = (
+                f"Không ghi được file kết quả ({e.strerror or e}); đóng file trong Excel, công cụ sẽ ghi bù"
+            )
+            if not self._retry_timer.isActive():
+                self._retry_timer.start()
+        else:
+            self._retry_timer.stop()
+        self._update_counts()
+        return not self._unsaved_rows
+
+    def save_unsaved_elsewhere(self) -> Path | None:
+        """On exit with the CSV still locked: put the missing rows in a file beside it."""
+        if not self._unsaved_rows:
+            return None
+        path = self.result_log.path.with_name(f"{self.result_log.path.stem}_ghi-bu_{time.strftime('%H%M%S')}.csv")
+        try:
+            write_rows(self._unsaved_rows, path)
+        except OSError:
+            return None
+        self._unsaved_rows.clear()
+        return path
+
+    def set_log_folder(self, folder: Path) -> None:
+        """Settings changed the results folder: next rows go to a new session file there."""
+        if folder != self.result_log.folder:
+            self.flush_rows()
+            self.result_log = ResultLog(folder, time.time())
+            self._update_counts()
+
+    def session_rows(self) -> list[dict[str, str]]:
+        return list(self._rows)
+
+    def export_excel(self) -> Path | None:
+        rows = self.session_rows()
+        if not rows:
+            QMessageBox.information(self, "Xuất Excel", "Chưa có board nào trong phiên này.")
+            return None
+        default = self.result_log.path.with_suffix(".xlsx")
+        path, _ = QFileDialog.getSaveFileName(self, "Xuất Excel", str(default), "Excel (*.xlsx)")
+        if not path:
+            return None
+        try:
+            return export_xlsx(rows, Path(path))
+        except OSError as e:
+            QMessageBox.warning(self, "Xuất Excel", f"Không lưu được file (đang mở trong Excel?):\n{e}")
+            return None
+
+    def _open_log_folder(self) -> None:
+        folder = self.settings.log_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    # ------------------------------------------------------------ auto-run, lock
+
+    def _toggle_auto(self, on: bool) -> None:
+        if not on:
+            self.auto_run = False
+            self._apply_lock_state()
+            return
+        mode = self.mode
+        problem = None
+        if mode in NEEDS_PACKAGE and self.manifest is None:
+            problem = "Chế độ này cần gói firmware: bấm “Chọn gói...” trước."
+        elif mode is Mode.READ:
+            problem = "Không tự chạy được chế độ Đọc full flash."
+        if problem:
+            QMessageBox.warning(self, "Tự chạy khi cắm", problem)
+            self.auto_run_off()
+            return
+        pkg = ""
+        if mode in NEEDS_PACKAGE and self.manifest:
+            pkg = f"\nGói: {self.manifest.get('name', '?')} {self.manifest.get('version', '')}"
+        warn = "\nChế độ này xóa NVS (cấu hình WiFi, Preferences)." if mode in DESTRUCTIVE else ""
+        ans = QMessageBox.question(
+            self,
+            "Tự chạy khi cắm",
+            f"Mọi board cắm vào sẽ được chạy ngay “{MODE_LABEL[mode]}”, không hỏi lại.{pkg}{warn}\n\n"
+            "Board đang cắm sẵn không bị chạy; rút ra cắm lại để chạy. Bật?",
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            self.auto_run_off()
+            return
+        self.auto_run = True
+        self._apply_lock_state()
+
+    def auto_run_off(self) -> None:
+        self.auto_run = False
+        if self.chk_auto.isChecked():
+            self.chk_auto.blockSignals(True)
+            self.chk_auto.setChecked(False)
+            self.chk_auto.blockSignals(False)
+        self._apply_lock_state()
+
+    def _apply_lock_state(self) -> None:
+        """Locked configuration, or auto-run on: package, mode and options cannot change."""
+        frozen = self.settings.locked or self.auto_run
+        self.btn_pkg.setEnabled(not frozen)
+        for b in self.mode_group.buttons():
+            b.setEnabled(not frozen)
+        self.chk_skip.setEnabled(not self.settings.locked)
+        # showing more ports while auto-run is on would run them as if just plugged in
+        self.chk_all_ports.setEnabled(not frozen)
+        self.lock_label.setText("<b style='color:#b00020'>Cấu hình đã khóa</b>" if self.settings.locked else "")
 
     @staticmethod
     def _rename_dump(s: Station, res: dict) -> None:
@@ -663,5 +859,7 @@ class FlashTab(QWidget):
         text = (
             f"{connected} cổng · đang chạy {running}, chờ {len(self.queue)} · "
             f"trong phiên: {self.session_ok} OK, {self.session_err} lỗi"
+            + (f", {self.session_skipped} bỏ qua" if self.session_skipped else "")
+            + (f" · {self._csv_error}" if self._csv_error else f" · kết quả: {self.result_log.path}")
         )
         self.counts_changed.emit(text)

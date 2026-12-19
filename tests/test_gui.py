@@ -80,7 +80,7 @@ def _window(qtbot, ports, settings=None):
     return win
 
 
-def test_ports_become_stations_by_usb_position(qtbot):
+def test_ports_become_stations_by_usb_position(qtbot, monkeypatch):
     ports = Ports(_p("COM7", "1-1"), _p("COM44", "1-2"), _p("COM3", "1-3", vid=0x8087, pid=0x0001))
     win = _window(qtbot, ports)
     tab = win.flash_tab
@@ -90,8 +90,11 @@ def test_ports_become_stations_by_usb_position(qtbot):
     ports.ports[1] = _p("COM45", "1-2", 0x303A, 0x1001)
     tab.scan()
     assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (2, "COM45")]
-    # unplugged idle board: row disappears; plugged into a new socket: next number
+    # unplugged idle board: row greyed, then gone after REPLUG_S; new socket: next number
     ports.ports = [_p("COM7", "1-1"), _p("COM9", "1-4")]
+    tab.scan()
+    assert not tab.model.stations[1].connected
+    monkeypatch.setattr(flash_tab_mod.time, "monotonic", lambda: 1e9)
     tab.scan()
     assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (3, "COM9")]
     assert win.settings.stations == {"loc:1-1": 1, "loc:1-2": 2, "loc:1-4": 3}
@@ -264,3 +267,160 @@ def test_background_scanner_reports_ports(qtbot):
     scanner.requestInterruption()
     assert scanner.wait(2000)
     assert [p.device for p in sig.args[0]] == ["COM7"]
+
+
+def _mode(tab, mode):
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(mode)).setChecked(True)
+
+
+def test_twenty_boards_several_rounds_write_csv(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "fail" if port == "COM13" else "ok")
+    ports = Ports(*[_p(f"COM{10 + i}", f"1-{i}") for i in range(20)])
+    win = _window(qtbot, ports, Settings(max_parallel=20))
+    tab = win.flash_tab
+    _mode(tab, Mode.INFO)
+    for _ in range(3):
+        tab._check_all(True)
+        tab.start_checked()
+        qtbot.waitUntil(lambda: not tab.busy, timeout=60000)
+    rows = tab.session_rows()
+    assert len(rows) == 60
+    assert sum(r["ket_qua"] == "OK" for r in rows) == 57 and sum(r["ket_qua"] == "LỖI" for r in rows) == 3
+    assert {r["tram"] for r in rows} == {str(n) for n in range(1, 21)}
+    assert tab.result_log.path.is_file() and "57 OK, 3 lỗi" in win.status.text()
+
+
+def test_csv_locked_rows_are_written_later(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    win = _window(qtbot, Ports(_p("COM7", "1-1")))
+    tab = win.flash_tab
+    _mode(tab, Mode.INFO)
+    real = tab.result_log.append
+    calls = {"n": 0}
+
+    def flaky(row):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError(13, "Permission denied")
+        return real(row)
+
+    monkeypatch.setattr(tab.result_log, "append", flaky)
+    for expected in (0, 2):
+        tab._check_all(True)
+        tab.start_checked()
+        qtbot.waitUntil(lambda: not tab.busy, timeout=20000)
+        assert len(tab.result_log.rows()) == expected
+    assert len(tab.session_rows()) == 2
+
+
+def test_skip_done_passes_macs_to_worker(tmp_path):
+    cmd = runner.worker_command(Job("COM7", Mode.UPDATE, package=Path("p"), skip_macs=frozenset({"AA:BB"})))
+    i = cmd.index("--skip-macs")
+    assert Path(cmd[i + 1]).read_text(encoding="utf-8") == "AA:BB"
+
+
+def test_auto_run_on_plug(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(flash_tab_mod.time, "monotonic", lambda: clock["t"])
+    ports = Ports(_p("COM7", "1-1"))
+    win = _window(qtbot, ports)
+    tab = win.flash_tab
+    _mode(tab, Mode.INFO)
+    tab.chk_auto.setChecked(True)
+    assert tab.auto_run and not tab.mode_group.button(0).isEnabled()
+    assert tab.model.stations[0].state.status is Status.IDLE  # boards already there are not run
+    ports.ports.append(_p("COM8", "1-2"))
+    tab.scan()
+    s8 = tab.model.stations[1]
+    assert s8.state.status in (Status.QUEUED, Status.RUNNING)
+    qtbot.waitUntil(lambda: not tab.busy, timeout=20000)
+    assert s8.state.status is Status.OK
+    # blink shorter than REPLUG_S (chip resetting): not a new board
+    ports.ports.pop()
+    tab.scan()
+    clock["t"] += 0.5
+    ports.ports.append(_p("COM8", "1-2"))
+    tab.scan()
+    assert not tab.busy
+    # real replug: runs again
+    ports.ports.pop()
+    tab.scan()
+    clock["t"] += 3
+    ports.ports.append(_p("COM8", "1-2"))
+    tab.scan()
+    assert tab.busy
+    qtbot.waitUntil(lambda: not tab.busy, timeout=20000)
+    assert tab.session_ok == 2
+    tab.chk_auto.setChecked(False)
+    assert not tab.auto_run and tab.mode_group.button(0).isEnabled()
+
+
+def test_auto_run_needs_package_for_flash(qtbot, monkeypatch):
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    win = _window(qtbot, Ports())
+    tab = win.flash_tab
+    _mode(tab, Mode.FLASH)
+    tab.chk_auto.setChecked(True)
+    assert warned and not tab.auto_run and not tab.chk_auto.isChecked()
+
+
+def test_lock_configuration_with_password(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+
+    answers = iter([("1234", True), ("1234", True), ("sai", True), ("1234", True)])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: next(answers))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    win = _window(qtbot, Ports())
+    win.toggle_lock()  # sets the password, locks
+    assert win.settings.locked and win.settings.lock_hash and "1234" not in win.settings.lock_hash
+    assert not win.package_tab.isEnabled() and not win.btn_settings.isEnabled()
+    assert not win.flash_tab.btn_pkg.isEnabled() and not win.flash_tab.mode_group.button(0).isEnabled()
+    assert win.flash_tab.btn_start.isEnabled()
+    win.toggle_lock()  # wrong password
+    assert win.settings.locked
+    win.toggle_lock()
+    assert not win.settings.locked and win.package_tab.isEnabled() and win.flash_tab.btn_pkg.isEnabled()
+
+
+def test_auto_run_ignores_blink_of_idle_board_and_show_all_is_locked(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(flash_tab_mod.time, "monotonic", lambda: clock["t"])
+    ports = Ports(_p("COM7", "1-1"))
+    win = _window(qtbot, ports)
+    tab = win.flash_tab
+    _mode(tab, Mode.INFO)
+    tab.chk_auto.setChecked(True)
+    assert not tab.chk_all_ports.isEnabled()
+    ports.ports = []
+    tab.scan()
+    clock["t"] += 0.3
+    ports.ports = [_p("COM7", "1-1")]
+    tab.scan()
+    assert not tab.busy and tab.model.stations[0].state.status is Status.IDLE
+
+
+def test_unsaved_rows_saved_beside_csv_on_exit(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
+    win = _window(qtbot, Ports(_p("COM7", "1-1")))
+    tab = win.flash_tab
+    _mode(tab, Mode.INFO)
+
+    def locked(row):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(tab.result_log, "append", locked)
+    tab._check_all(True)
+    tab.start_checked()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=20000)
+    assert not tab.flush_rows() and tab._retry_timer.isActive() and "Không ghi được" in win.status.text()
+    saved = tab.save_unsaved_elsewhere()
+    from atc_flash_tool.gui.results import read_rows
+
+    assert saved and len(read_rows(saved)) == 1 and tab.flush_rows()
+    assert len(tab.session_rows()) == 1

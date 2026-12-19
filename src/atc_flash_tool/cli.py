@@ -240,6 +240,11 @@ def _text_event(ev: dict) -> str | None:
     return None
 
 
+def _read_macs(path: str) -> frozenset[str]:
+    text = Path(path).read_text(encoding="utf-8-sig")
+    return frozenset(m.strip().upper() for m in text.replace(",", "\n").splitlines() if m.strip())
+
+
 def cmd_worker(args: argparse.Namespace) -> int:
     from .core import esplog
     from .core.device import EsptoolDevice
@@ -262,6 +267,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
         output=Path(args.output) if args.output else None,
         bauds=tuple(args.baud) if args.baud else Job.bauds,
         reset_after=not args.no_reset,
+        skip_macs=_read_macs(args.skip_macs) if args.skip_macs else frozenset(),
     )
     result = run_job(job, EsptoolDevice, emit)
     return 0 if result.ok else 1
@@ -319,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         "--baud", type=int, action="append", help="baud, lặp lại để thử lần lượt (mặc định 921600, 460800, 115200)"
     )
     p.add_argument("--no-reset", action="store_true", help="không reset chip sau khi xong")
+    p.add_argument("--skip-macs", help="file danh sách MAC đã nạp (mỗi dòng một MAC): board có MAC này không bị ghi")
     p.add_argument("--text", action="store_true", help="in dạng chữ thay vì JSON")
     p.set_defaults(func=cmd_worker)
 
