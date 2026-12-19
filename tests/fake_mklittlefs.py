@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 args = sys.argv[1:]
-opts = dict(zip(args[:-1:2], args[1:-1:2]))
+opts = dict(zip(args[:-1:2], args[1:-1:2], strict=False))
 out = Path(args[-1])
 size = int(opts["-s"])
 payload = b"".join(p.read_bytes() for p in sorted(Path(opts["-c"]).rglob("*")) if p.is_file())

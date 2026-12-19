@@ -11,7 +11,7 @@ import json
 import re
 import shlex
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 
 from .arduino import Fqbn, chip_for_board, find_core_file
@@ -31,7 +31,7 @@ ARDUINO_LIB_PROJECTS = ("arduino-lib-builder",)
 BUILD_DIR_PATTERN = re.compile(r"^[^.]+\.[^.]+\..+$")  # vendor.arch.board, e.g. esp32.esp32.esp32s3
 
 
-class Level(str, Enum):
+class Level(StrEnum):
     ERROR = "error"
     WARNING = "warning"
     INFO = "info"
@@ -43,7 +43,7 @@ class Issue:
     message: str
 
 
-class Role(str, Enum):
+class Role(StrEnum):
     BOOTLOADER = "bootloader"
     PARTITIONS = "partitions"
     OTADATA = "otadata"

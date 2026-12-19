@@ -1,0 +1,301 @@
+"""One job on one serial port: what a worker process does.
+
+The GUI starts one worker process per COM port (esptool's logger is global to
+a process, so ports cannot share one). The worker reports through `emit`,
+which the command line turns into one JSON object per line on stdout:
+
+    {"event": "stage", "stage": "connect", "attempt": 1, "baud": 921600}
+    {"event": "chip", ...ChipInfo...}
+    {"event": "progress", "stage": "write", "percent": 42}
+    {"event": "log", "text": "..."}
+    {"event": "result", "ok": true, ...}
+
+Every job ends with exactly one "result" event.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from enum import StrEnum
+from pathlib import Path
+
+from .chips import format_size, normalize_chip_name
+from .device import ChipInfo, Device
+from .package import PackageError, load_manifest, verify_package
+
+Emit = Callable[[dict], None]
+
+SECTOR = 0x1000
+DEFAULT_BAUDS = (921600, 460800, 115200)
+
+
+class Mode(StrEnum):
+    INFO = "info"  # Chỉ đọc thông tin
+    ERASE = "erase"  # Chỉ Erase
+    FLASH = "flash"  # Erase và Flash (full.bin)
+    READ = "read"  # Đọc full flash ra file
+
+
+MODE_LABEL = {
+    Mode.INFO: "Chỉ đọc thông tin",
+    Mode.ERASE: "Chỉ Erase",
+    Mode.FLASH: "Erase và Flash",
+    Mode.READ: "Đọc full flash",
+}
+
+
+@dataclass
+class Job:
+    port: str
+    mode: Mode
+    package: Path | None = None  # package folder (FLASH)
+    output: Path | None = None  # dump file (READ)
+    bauds: tuple[int, ...] = DEFAULT_BAUDS
+    reset_after: bool = True
+
+
+class JobError(RuntimeError):
+    def __init__(self, message: str, hint: str | None = None):
+        super().__init__(message)
+        self.hint = hint
+
+
+@dataclass
+class JobResult:
+    ok: bool
+    port: str
+    mode: str
+    chip: dict | None = None
+    firmware: str | None = None
+    sha256: str | None = None
+    written_bytes: int = 0
+    output: str | None = None
+    seconds: float = 0.0
+    baud: int | None = None
+    error: str | None = None
+    hint: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+# esptool / pyserial messages -> what the operator should do (Vietnamese)
+_HINTS = [
+    (
+        "could not open port",
+        "Cổng COM đang bị chương trình khác mở (Arduino IDE, Serial Monitor) hoặc board đã rút ra.",
+    ),
+    ("permissionerror", "Cổng COM đang bị chương trình khác mở (Arduino IDE, Serial Monitor)."),
+    ("access is denied", "Cổng COM đang bị chương trình khác mở (Arduino IDE, Serial Monitor)."),
+    ("no serial data received", "Board không vào chế độ nạp: giữ nút BOOT, bấm RST rồi thả BOOT, sau đó chạy lại."),
+    ("failed to connect", "Board không vào chế độ nạp: giữ nút BOOT, bấm RST rồi thả BOOT, sau đó chạy lại."),
+    ("wrong boot mode", "Board không vào chế độ nạp: giữ nút BOOT, bấm RST rồi thả BOOT, sau đó chạy lại."),
+    ("timed out", "Mất kết nối giữa chừng: kiểm tra cáp USB, nguồn hub, thử baud thấp hơn."),
+    ("serial exception", "Mất kết nối giữa chừng: kiểm tra cáp USB và nguồn hub."),
+    ("md5 of file does not match", "Dữ liệu ghi bị lỗi: kiểm tra cáp USB, nguồn hub, thử baud thấp hơn."),
+]
+
+
+def hint_for(message: str) -> str | None:
+    low = message.lower()
+    return next((h for key, h in _HINTS if key in low), None)
+
+
+# ---------------------------------------------------------------- compatibility
+
+
+def find_target(manifest: dict, chip: str) -> dict | None:
+    key = normalize_chip_name(chip)
+    return next((t for t in manifest["targets"] if normalize_chip_name(t["chip"]) == key), None)
+
+
+def check_compatibility(info: ChipInfo, target: dict | None, manifest: dict) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for writing `target` to the chip described by `info`."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if target is None:
+        have = ", ".join(t["chip"] for t in manifest["targets"])
+        errors.append(f"chip {info.chip} không có trong gói (gói có: {have})")
+        return errors, warnings
+    need = int(target["minFlashSize"])
+    if info.flash_size is None:
+        warnings.append("không đọc được dung lượng flash của chip")
+    elif info.flash_size < need:
+        errors.append(f"flash của chip {format_size(info.flash_size)} nhỏ hơn mức gói cần {format_size(need)}")
+    if target.get("psram") == "required":
+        if info.psram is None and info.psram_detectable:
+            errors.append("firmware cần PSRAM nhưng chip không có PSRAM")
+        elif info.psram is None:
+            warnings.append("firmware cần PSRAM; ESP32 không cho đọc PSRAM ngoài qua cổng nạp, hãy chắc board có PSRAM")
+    if info.flash_encryption:
+        errors.append("chip đã bật Flash Encryption, công cụ không nạp chip này")
+    if info.secure_boot:
+        errors.append("chip đã bật Secure Boot, công cụ không nạp chip này")
+    return errors, warnings
+
+
+# ---------------------------------------------------------------- data helpers
+
+
+def nonblank_regions(image: bytes, merge_gap: int = 0x10000) -> list[tuple[int, bytes]]:
+    """Cut an image into sector-aligned regions that are not all 0xFF.
+
+    After a full erase the chip already reads 0xFF, so writing only these
+    regions gives the same flash content as writing the whole image, much faster.
+    Blank runs shorter than `merge_gap` are kept to avoid many tiny writes.
+    """
+    blank = b"\xff" * SECTOR
+    spans: list[list[int]] = []
+    for off in range(0, len(image), SECTOR):
+        if image[off : off + SECTOR] == blank[: len(image[off : off + SECTOR])]:
+            continue
+        end = min(off + SECTOR, len(image))
+        if spans and off - spans[-1][1] < merge_gap:
+            spans[-1][1] = end
+        else:
+            spans.append([off, end])
+    return [(a, image[a:b]) for a, b in spans]
+
+
+# ---------------------------------------------------------------- the job
+
+
+class Clock:
+    def __init__(self):
+        self.start = time.monotonic()
+
+    def elapsed(self) -> float:
+        return round(time.monotonic() - self.start, 1)
+
+
+def run_job(job: Job, device_factory: Callable[[], Device], emit: Emit) -> JobResult:
+    clock = Clock()
+    result = JobResult(ok=False, port=job.port, mode=job.mode.value)
+    try:
+        _run(job, device_factory, emit, result)
+        result.ok = True
+    except JobError as e:
+        result.error = str(e)
+        result.hint = e.hint
+    except Exception as e:  # esptool FatalError, serial errors...
+        msg = str(e) or type(e).__name__
+        result.error = msg
+        result.hint = hint_for(msg)
+    result.seconds = clock.elapsed()
+    emit({"event": "result", **asdict(result)})
+    return result
+
+
+def _load_package(job: Job) -> dict:
+    if job.package is None:
+        raise JobError("chưa chọn gói firmware")
+    try:
+        manifest = load_manifest(job.package)
+    except PackageError as e:
+        raise JobError(str(e)) from e
+    problems = verify_package(manifest)
+    if problems:
+        raise JobError("gói firmware không còn nguyên vẹn: " + "; ".join(problems), "Tạo lại gói firmware.")
+    return manifest
+
+
+def _connect(job: Job, device_factory: Callable[[], Device], emit: Emit, baud: int) -> Device:
+    emit({"event": "stage", "stage": "connect", "baud": baud})
+    dev = device_factory()
+    dev.connect(job.port, baud)
+    return dev
+
+
+def _run(job: Job, device_factory: Callable[[], Device], emit: Emit, result: JobResult) -> None:
+    manifest = _load_package(job) if job.mode is Mode.FLASH else None
+    if job.mode is Mode.READ and job.output is None:
+        raise JobError("chưa chọn file lưu bản đọc flash")
+
+    last_error: Exception | None = None
+    for attempt, baud in enumerate(job.bauds, start=1):
+        dev = None
+        try:
+            dev = _connect(job, device_factory, emit, baud)
+            result.baud = baud
+            emit({"event": "stage", "stage": "info"})
+            info = dev.info()
+            result.chip = asdict(info)
+            emit({"event": "chip", **asdict(info)})
+
+            if job.mode is Mode.INFO:
+                pass
+            elif job.mode is Mode.ERASE:
+                emit({"event": "stage", "stage": "erase"})
+                dev.erase_all()
+            elif job.mode is Mode.FLASH:
+                _flash_full(dev, info, manifest, emit, result)
+            elif job.mode is Mode.READ:
+                _read_full(dev, info, job.output, emit, result)
+
+            if job.reset_after and job.mode is not Mode.READ:
+                emit({"event": "stage", "stage": "reset"})
+                dev.reset()
+            return
+        except JobError:
+            raise  # not a link problem: a lower baud will not help
+        except Exception as e:
+            last_error = e
+            more = attempt < len(job.bauds) and not _is_connect_failure(e)
+            emit({"event": "retry" if more else "log", "text": f"lỗi ở {baud} baud: {e}", "baud": baud})
+            if not more:
+                raise
+        finally:
+            if dev is not None:
+                dev.close()
+    if last_error:  # pragma: no cover - loop always returns or raises
+        raise last_error
+
+
+_NO_RETRY = (
+    "could not open port",
+    "permissionerror",
+    "access is denied",
+    "failed to connect",
+    "no serial data",
+    "wrong boot mode",
+)
+
+
+def _is_connect_failure(e: Exception) -> bool:
+    """The chip never answered: retrying at a lower baud only wastes time."""
+    low = f"{type(e).__name__} {e}".lower()
+    return any(k in low for k in _NO_RETRY)
+
+
+def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result: JobResult) -> None:
+    target = find_target(manifest, info.chip)
+    errors, warnings = check_compatibility(info, target, manifest)
+    for w in warnings:
+        emit({"event": "warning", "text": w})
+    result.warnings = warnings
+    if errors:
+        raise JobError("; ".join(errors), "Kiểm tra lại board hoặc chọn đúng gói firmware.")
+
+    full_path = Path(manifest["_root"]) / target["full"]["file"]
+    image = full_path.read_bytes()
+    result.firmware = full_path.name
+    result.sha256 = target["full"]["sha256"]
+
+    emit({"event": "stage", "stage": "erase"})
+    dev.erase_all()
+    regions = nonblank_regions(image)
+    result.written_bytes = sum(len(d) for _, d in regions)
+    emit({"event": "stage", "stage": "write", "bytes": result.written_bytes, "regions": len(regions)})
+    dev.write(regions)
+
+
+def _read_full(dev: Device, info: ChipInfo, output: Path, emit: Emit, result: JobResult) -> None:
+    if not info.flash_size:
+        raise JobError("không đọc được dung lượng flash của chip")
+    emit({"event": "stage", "stage": "read", "bytes": info.flash_size})
+    data = dev.read(0, info.flash_size)
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(data)
+    result.output = str(output)
+    result.written_bytes = len(data)
