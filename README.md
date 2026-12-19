@@ -2,7 +2,7 @@
 
 Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ bản build Arduino IDE và **nạp hàng loạt** xuống nhiều board song song, dùng cho dây chuyền sản xuất.
 
-> **Trạng thái:** đang ở giai đoạn thiết kế, chưa có code. Xem bản thiết kế đầy đủ tại [docs/design.md](docs/design.md).
+> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (lõi phân tích bản build), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
 
 ## Tính năng dự kiến
 
@@ -30,6 +30,27 @@ Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ b�
 - [esptool](https://github.com/espressif/esptool) 5.7 (khóa cứng phiên bản), dùng qua API Python
 - PySide6 (giao diện Qt), pyserial, openpyxl
 - PyInstaller để đóng gói thành file .exe
+
+## Dùng thử bản đang phát triển
+
+Cần Python 3.11 trở lên.
+
+```powershell
+git clone https://github.com/vuhq228/atc-esp32-flash-tool
+cd atc-esp32-flash-tool
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e .[dev]
+
+# Phân tích bản build (đường dẫn sketch, build\ hoặc build\esp32.esp32.<board>\)
+atc-flash-tool analyze D:\duong\dan\toi\sketch
+atc-flash-tool analyze D:\duong\dan\toi\sketch --json
+
+# Chạy test
+pytest
+```
+
+Lệnh `analyze` in ra chip, flash mode/tần số/dung lượng, danh sách file và địa chỉ nạp, bảng phân vùng (kèm kiểm tra MD5), vị trí `mklittlefs` trong Arduino15, cùng các lỗi và cảnh báo cấu hình. Mã thoát là 1 nếu có lỗi.
 
 ## Giấy phép
 
