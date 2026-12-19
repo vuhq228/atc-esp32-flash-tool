@@ -194,7 +194,7 @@ class ComPortsDialog(QDialog):
                 self.hidden_table.setItem(r, c, item)
         self.targets = comports.pin_targets(self.devices, usb)
         self.pin_table.setRowCount(len(self.targets))
-        for r, (usb_id, t) in enumerate(sorted(self.targets.items())):
+        for r, (usb_id, t) in enumerate(sorted(self.targets.items(), key=lambda kv: (-kv[1]["ports"], kv[0]))):
             check = QTableWidgetItem()
             check.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             check.setCheckState(Qt.CheckState.Unchecked)

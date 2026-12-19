@@ -87,17 +87,16 @@ def parse_device(raw: dict) -> ComDevice:
     )
 
 
-# Get-PnpDevice lists hidden devices too; PortName and the location come from device properties.
+# Get-PnpDevice lists hidden devices too; PortName comes from the device's registry key.
 _PS_LIST = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $out = @(Get-PnpDevice -Class Ports | ForEach-Object {
   $id = $_.InstanceId
   $port = (Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Enum\$id\Device Parameters" -Name PortName).PortName
-  $loc = ($_ | Get-PnpDeviceProperty -KeyName DEVPKEY_Device_LocationInfo).Data
   [pscustomobject]@{
     InstanceId = $id; FriendlyName = $_.FriendlyName; Present = [bool]$_.Present;
-    HardwareIds = @($_.HardwareID); PortName = $port; Location = $loc
+    HardwareIds = @($_.HardwareID); PortName = $port
   }
 })
 ConvertTo-Json -InputObject $out -Depth 3 -Compress
@@ -310,36 +309,37 @@ def set_pins(add: list[str], remove: list[str]) -> list[dict]:
 # ---------------------------------------------------------------- removing hidden ports (admin)
 
 
-def _is_present(instance_id: str) -> bool | None:
-    script = (
-        "$d = Get-PnpDevice -InstanceId '" + instance_id.replace("'", "''") + "' -ErrorAction SilentlyContinue; "
-        "if ($d) { [bool]$d.Present } else { 'gone' }"
-    )
-    out = _powershell(script).strip().lower()
-    return None if out == "gone" else out == "true"
+def _present_ids() -> set[str]:
+    """InstanceIds of the Ports devices plugged in now (one query for all; raises when it cannot be read)."""
+    out = _powershell(
+        "$ErrorActionPreference = 'Stop'; "
+        "ConvertTo-Json -InputObject @(Get-PnpDevice -Class Ports -PresentOnly "
+        "| ForEach-Object { $_.InstanceId }) -Compress"
+    ).strip()
+    data = json.loads(out) if out else []
+    return {str(x).upper() for x in ([data] if isinstance(data, str) else data)}
 
 
 def remove_hidden(instance_ids: list[str]) -> list[dict]:
     """Remove hidden Ports devices with pnputil (needs admin). A device plugged in meanwhile is skipped.
 
+    When the plugged-in state cannot be read, nothing is removed (every port is skipped with the error).
     Windows releases the COM number of a removed device (checked on a CH343 port);
     a number still reserved afterwards with no device left is released with ComDBReleasePort.
     """
     results = []
+    try:
+        present_now = _present_ids()
+    except Exception as e:
+        return [
+            {"instance_id": iid, "ok": False, "skipped": True, "error": f"không kiểm được trạng thái cắm: {e}"}
+            for iid in instance_ids
+        ]
     removed_ports: list[int] = []
     for iid in instance_ids:
         entry: dict = {"instance_id": iid}
-        try:
-            present = _is_present(iid)
-        except Exception as e:
-            present = None
-            entry["note"] = f"không kiểm được trạng thái: {e}"
-        if present:
+        if iid.upper() in present_now:
             entry.update(ok=False, skipped=True, error="đang cắm, không gỡ")
-            results.append(entry)
-            continue
-        if present is None and "note" not in entry:
-            entry.update(ok=True, skipped=True, note="đã không còn")
             results.append(entry)
             continue
         port = _port_name(iid)
