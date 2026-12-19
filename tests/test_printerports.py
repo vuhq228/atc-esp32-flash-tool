@@ -12,3 +12,17 @@ def test_stale_entries_keep_used_numbers_defaults_and_printer_ports():
     assert stale == ["COM8:", "COM100:"]  # COM1-4 default, COM7 in use, COM9 used by a printer, others untouched
     text = summary_text(entries, stale)
     assert "10 mục" in text and "6 cổng COM" in text and "2 cổng COM không còn" in text
+
+
+def test_printer_ports_splits_pooled_ports_and_refuses_empty_answer(monkeypatch):
+    from atc_flash_tool.core import printerports
+
+    monkeypatch.setattr(printerports, "_powershell", lambda script: '["COM5:,COM6:", "USB001"]')
+    assert printerports.printer_ports() == {"COM5:", "COM6:", "USB001"}
+    monkeypatch.setattr(printerports, "_powershell", lambda script: "")
+    try:
+        printerports.printer_ports()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("empty answer must be an error")

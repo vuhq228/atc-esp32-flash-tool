@@ -43,12 +43,15 @@ def printer_ports() -> set[str]:
         "$ErrorActionPreference = 'Stop'; "
         "ConvertTo-Json -InputObject @(Get-Printer | ForEach-Object { $_.PortName }) -Compress"
     ).strip()
-    if not out:
-        return set()
+    if not out:  # an unreadable answer must not look like "no printer uses a COM port"
+        raise RuntimeError("Windows trả về danh sách máy in rỗng")
     import json
 
     data = json.loads(out)
-    return {str(x).upper() for x in ([data] if isinstance(data, str) else data)}
+    names: set[str] = set()
+    for x in [data] if isinstance(data, str) else data:
+        names.update(part.strip().upper() for part in str(x).split(",") if part.strip())  # "COM5:,COM6:"
+    return names
 
 
 def stale_entries(entries: list[str], numbers_in_use: set[int], used_by_printers: set[str]) -> list[str]:
