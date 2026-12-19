@@ -381,6 +381,7 @@ def test_lock_configuration_with_password(qtbot, monkeypatch):
     win.toggle_lock()  # sets the password, locks
     assert win.settings.locked and win.settings.lock_hash and "1234" not in win.settings.lock_hash
     assert not win.package_tab.isEnabled() and not win.btn_settings.isEnabled()
+    assert not win.tabs.isTabEnabled(win.tabs.indexOf(win.com_tab))
     assert not win.flash_tab.btn_pkg.isEnabled() and not win.flash_tab.mode_group.button(0).isEnabled()
     assert win.flash_tab.btn_start.isEnabled()
     win.toggle_lock()  # wrong password
@@ -495,15 +496,15 @@ class FakeComBackend:
 
 
 def test_com_dialog_clean_and_pin(qtbot, monkeypatch, tmp_path):
-    from atc_flash_tool.gui.com_dialog import ComPortsDialog
+    from atc_flash_tool.gui.com_tab import ComPortsTab
 
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     backend = FakeComBackend()
     settings = Settings(log_dir=str(tmp_path / "logs"))
     reason = {"v": None}
-    dlg = ComPortsDialog(settings, lambda: reason["v"], backend=backend)
+    dlg = ComPortsTab(settings, lambda: reason["v"], backend=backend)
     qtbot.addWidget(dlg)
-    dlg.reload()
+    dlg.ensure_loaded()
     qtbot.waitUntil(lambda: dlg.hidden_table.rowCount() == 2, timeout=5000)
     assert "3 cổng: 1 đang cắm, 2 ẩn" in dlg.summary.text()
     assert [d.port for d in dlg.ticked_hidden()] == ["COM12"]  # Bluetooth listed but not ticked
@@ -531,13 +532,13 @@ def test_com_dialog_clean_and_pin(qtbot, monkeypatch, tmp_path):
 
 
 def test_com_dialog_cleans_printer_port_list(qtbot, monkeypatch, tmp_path):
-    from atc_flash_tool.gui.com_dialog import ComPortsDialog
+    from atc_flash_tool.gui.com_tab import ComPortsTab
 
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     backend = FakeComBackend()
-    dlg = ComPortsDialog(Settings(log_dir=str(tmp_path / "logs")), lambda: None, backend=backend)
+    dlg = ComPortsTab(Settings(log_dir=str(tmp_path / "logs")), lambda: None, backend=backend)
     qtbot.addWidget(dlg)
-    dlg.reload()
+    dlg.ensure_loaded()
     qtbot.waitUntil(lambda: dlg.btn_printer.isEnabled(), timeout=5000)
     assert "4 mục" in dlg.printer_label.text() and "2 cổng COM không còn" in dlg.printer_label.text()
     dlg.clean_printer_ports()
@@ -545,3 +546,15 @@ def test_com_dialog_cleans_printer_port_list(qtbot, monkeypatch, tmp_path):
     dlg.wait_idle()
     assert backend.calls[0][0] == "printer-ports-clean" and "khởi động lại dịch vụ in" in dlg.log.toPlainText()
     assert list((tmp_path / "logs" / "com").glob("*_CongMayIn.reg"))
+
+
+def test_com_tab_loads_only_when_first_opened(qtbot):
+    win = _window(qtbot, Ports())
+    win.com_tab.backend = FakeComBackend()
+    assert not win.com_tab._did_load and win.com_tab.hidden_table.rowCount() == 0
+    win.tabs.setCurrentWidget(win.com_tab)
+    qtbot.waitUntil(lambda: win.com_tab.hidden_table.rowCount() == 2, timeout=5000)
+    win.com_tab.wait_idle()
+    win.tabs.setCurrentWidget(win.flash_tab)
+    win.tabs.setCurrentWidget(win.com_tab)  # no second load
+    assert win.com_tab._did_load

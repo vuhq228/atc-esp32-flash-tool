@@ -1,4 +1,4 @@
-"""Dialog "Cổng COM trên Windows": status, remove hidden ports, pin COM numbers to USB sockets."""
+"""Tab "Dọn COM": status, remove hidden ports, pin COM numbers to USB sockets, clean the Add Printer port list."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -24,6 +23,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from ..core import comports, printerports
@@ -76,15 +76,17 @@ def _wrapped(text: str) -> QLabel:
     return label
 
 
-class ComPortsDialog(QDialog):
+class ComPortsTab(QWidget):
     def __init__(self, settings: Settings, can_change=lambda: None, backend: Backend | None = None, parent=None):
-        """`can_change()` returns a reason why changes are refused now (boards being flashed), or None."""
+        """`can_change()` returns a reason why changes are refused now (boards being flashed), or None.
+
+        Nothing is read until `ensure_loaded()` (first time the tab is shown): listing ports takes a few seconds.
+        """
         super().__init__(parent)
-        self.setWindowTitle("Cổng COM trên Windows")
-        self.resize(1100, 700)  # two tall columns side by side
         self.settings = settings
         self.can_change = can_change
         self.backend = backend or Backend()
+        self._did_load = False
         self.devices: list[ComDevice] = []
         self.candidates: list[tuple[ComDevice, bool]] = []
         self.pins: set[str] = set()
@@ -141,7 +143,7 @@ class ComPortsDialog(QDialog):
         self.pin_table.setHorizontalHeaderLabels(["", "Chip", "Số cổng lưu", "Trạng thái"])
         self.pin_table.verticalHeader().setVisible(False)
         self.pin_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        for col, w in enumerate((28, 130, 70)):
+        for col, w in enumerate((28, 190, 70)):
             self.pin_table.setColumnWidth(col, w)
         self.pin_table.horizontalHeader().setStretchLastSection(True)
         v.addWidget(self.pin_table, 1)
@@ -176,9 +178,6 @@ class ComPortsDialog(QDialog):
         self.btn_reload.clicked.connect(self.reload)
         row.addWidget(self.btn_reload)
         row.addStretch(1)
-        close = QPushButton("Đóng")
-        close.clicked.connect(self.accept)
-        row.addWidget(close)
         lay.addLayout(row)
 
     # ------------------------------------------------------------ loading
@@ -197,6 +196,17 @@ class ComPortsDialog(QDialog):
     def wait_idle(self) -> None:
         if self._worker is not None:
             self._worker.wait()
+
+    def ensure_loaded(self) -> None:
+        if self._did_load:
+            return
+        self._did_load = True
+        if sys.platform != "win32" and type(self.backend) is Backend:
+            self.summary.setText("Chức năng này chỉ có trên Windows.")
+            for b in (self.btn_clean, self.btn_pin, self.btn_unpin, self.btn_reload, self.btn_printer):
+                b.setEnabled(False)
+            return
+        self.reload()
 
     def reload(self) -> None:
         self.summary.setText("Đang đọc danh sách cổng COM...")
@@ -447,13 +457,3 @@ class ComPortsDialog(QDialog):
         if ok:
             self.log.appendPlainText("Rút ra cắm lại các board loại này để Windows áp dụng.")
         self.reload()
-
-
-def open_dialog(settings: Settings, can_change, parent=None) -> None:
-    if sys.platform != "win32":
-        QMessageBox.information(parent, "Cổng COM trên Windows", "Chức năng này chỉ có trên Windows.")
-        return
-    dlg = ComPortsDialog(settings, can_change, parent=parent)
-    dlg.reload()
-    dlg.exec()
-    dlg.wait_idle()
