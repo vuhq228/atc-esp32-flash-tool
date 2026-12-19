@@ -521,7 +521,7 @@ def test_com_dialog_clean_and_pin(qtbot, monkeypatch, tmp_path):
     assert backend.calls[0][0] == "com-clean" and "Đã gỡ 1 cổng" in dlg.log.toPlainText()
     assert list((tmp_path / "logs" / "com").glob("*_truoc-khi-don.csv"))
 
-    assert dlg.pin_table.rowCount() == 1
+    assert dlg.pin_table.rowCount() == 3  # CH343 with a port first, then CH9102 and native USB with none
     dlg.pin_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
     dlg.pin(True)
     qtbot.waitUntil(lambda: "1A86:55D3" in backend.pins and dlg.btn_pin.isEnabled(), timeout=5000)
