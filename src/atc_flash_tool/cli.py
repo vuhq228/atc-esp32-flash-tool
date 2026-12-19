@@ -383,13 +383,87 @@ def cmd_printer_ports_clean(args: argparse.Namespace) -> int:
     return 0 if all(r.get("ok") or r.get("skipped") for r in results) else 1
 
 
+def cmd_selftest(args: argparse.Namespace) -> int:
+    """Load everything the tool needs at run time; used on the packaged exe, where a missing module or data file
+    would otherwise only show up on a board."""
+    problems: list[str] = []
+
+    def check(name: str, fn) -> None:
+        try:
+            fn()
+            print(f"OK   {name}")
+        except Exception as e:
+            problems.append(name)
+            print(f"LỖI  {name}: {type(e).__name__}: {e}")
+
+    def esptool_stubs() -> None:
+        from esptool.loader import StubFlasher
+        from esptool.targets import CHIP_DEFS
+
+        for chip in ("esp32", "esp32s3", "esp32c3"):
+            if not StubFlasher(CHIP_DEFS[chip]).text:
+                raise RuntimeError(f"stub {chip} rỗng")
+
+    def nvs() -> None:
+        import esp_idf_nvs_partition_gen.nvs_partition_gen  # noqa: F401
+
+    def serial_ports() -> None:
+        from serial.tools import list_ports
+
+        list(list_ports.comports())
+
+    def excel() -> None:
+        import io
+
+        from openpyxl import Workbook
+
+        Workbook().save(io.BytesIO())
+
+    def qt() -> None:
+        import os
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        from .gui.app import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        MainWindow().close()
+        app.quit()
+
+    check("esptool và stub nạp (esp32, esp32s3, esp32c3)", esptool_stubs)
+    check("esp-idf-nvs-partition-gen", nvs)
+    check("pyserial quét cổng", serial_ports)
+    check("openpyxl", excel)
+    if args.gui:
+        check("Qt (cửa sổ chính, nền offscreen)", qt)
+    print("Tất cả đạt" if not problems else f"{len(problems)} mục lỗi")
+    return 1 if problems else 0
+
+
 def cmd_gui(_args: argparse.Namespace) -> int:
     from .gui.app import main as gui_main
 
     return gui_main()
 
 
+def _ensure_stdio() -> None:
+    """The windowed exe has no console, so Python may leave stdout/stderr unset even when the GUI started it
+    with pipes (the worker). Reopen the inherited handles when they exist."""
+    import os
+
+    for fd, name in ((1, "stdout"), (2, "stderr")):
+        if getattr(sys, name) is not None:
+            continue
+        try:
+            os.fstat(fd)
+            setattr(sys, name, open(fd, "w", encoding="utf-8", closefd=False))
+        except OSError:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_stdio()
     if hasattr(sys.stdout, "reconfigure") and sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8")
     if argv is None:
@@ -460,6 +534,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="chỉ liệt kê, không xóa")
     p.add_argument("--result", help="ghi kết quả JSON vào file này")
     p.set_defaults(func=cmd_printer_ports_clean)
+
+    p = sub.add_parser("selftest", help="kiểm tra các thư viện cần dùng đã nạp được (dùng để thử bản exe)")
+    p.add_argument("--gui", action="store_true", help="kiểm cả Qt và cửa sổ chính (nền offscreen)")
+    p.set_defaults(func=cmd_selftest)
 
     p = sub.add_parser("gui", help="mở cửa sổ ứng dụng (mặc định khi chạy không có lệnh)")
     p.set_defaults(func=cmd_gui)
