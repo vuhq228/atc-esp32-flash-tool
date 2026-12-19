@@ -452,6 +452,14 @@ class FakeComBackend:
         ]
         self.pins = set()
         self.calls = []
+        self.printer_stale = ["COM12:", "COM20:"]
+
+    def printer_ports(self):
+        return ["COM1:", "COM12:", "COM20:", "FILE:"], list(self.printer_stale)
+
+    def backup_printer_ports(self, path):
+        path.write_text("reg", encoding="utf-8")
+        return True
 
     def load(self):
         return list(self.devices), {12, 20, 44}, set(self.pins)
@@ -463,7 +471,19 @@ class FakeComBackend:
     def run_elevated(self, args):
         self.calls.append(args)
         out = Path(args[args.index("--result") + 1])
-        if args[0] == "com-clean":
+        if args[0] == "printer-ports-clean":
+            self.printer_stale = []
+            out.write_text(
+                json.dumps(
+                    [
+                        {"entry": "COM12:", "ok": True},
+                        {"entry": "COM20:", "ok": True},
+                        {"action": "restart-spooler", "ok": True},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+        elif args[0] == "com-clean":
             ids = Path(args[args.index("--ids-file") + 1]).read_text(encoding="utf-8").splitlines()
             self.devices = [d for d in self.devices if d.instance_id not in ids]
             out.write_text(json.dumps([{"instance_id": i, "ok": True, "port": "COM12"} for i in ids]), encoding="utf-8")
@@ -508,3 +528,20 @@ def test_com_dialog_clean_and_pin(qtbot, monkeypatch, tmp_path):
     qtbot.waitUntil(lambda: dlg.pin_table.item(0, 3).text() == "Đã cố định", timeout=5000)
     dlg.wait_idle()
     assert settings.pinned_by_tool == ["1A86:55D3"]
+
+
+def test_com_dialog_cleans_printer_port_list(qtbot, monkeypatch, tmp_path):
+    from atc_flash_tool.gui.com_dialog import ComPortsDialog
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    backend = FakeComBackend()
+    dlg = ComPortsDialog(Settings(log_dir=str(tmp_path / "logs")), lambda: None, backend=backend)
+    qtbot.addWidget(dlg)
+    dlg.reload()
+    qtbot.waitUntil(lambda: dlg.btn_printer.isEnabled(), timeout=5000)
+    assert "4 mục" in dlg.printer_label.text() and "2 cổng COM không còn" in dlg.printer_label.text()
+    dlg.clean_printer_ports()
+    qtbot.waitUntil(lambda: "Đã xóa 2 cổng" in dlg.log.toPlainText() and not dlg.btn_printer.isEnabled(), timeout=5000)
+    dlg.wait_idle()
+    assert backend.calls[0][0] == "printer-ports-clean" and "khởi động lại dịch vụ in" in dlg.log.toPlainText()
+    assert list((tmp_path / "logs" / "com").glob("*_CongMayIn.reg"))
