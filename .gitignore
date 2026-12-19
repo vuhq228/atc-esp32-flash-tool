@@ -8,3 +8,6 @@ logs/
 *.log
 .vscode/
 .idea/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
