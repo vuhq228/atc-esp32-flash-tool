@@ -464,8 +464,9 @@ def _ensure_stdio() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     _ensure_stdio()
-    if hasattr(sys.stdout, "reconfigure") and sys.stdout is not None:
-        sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     if argv is None:
         argv = sys.argv[1:]
     if not argv:

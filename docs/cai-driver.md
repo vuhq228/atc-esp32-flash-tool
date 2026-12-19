@@ -51,6 +51,6 @@ Giải nén cả thư mục `ATC-ESP32-Flash-Tool` ra ổ đĩa (đừng chạy 
 
 - Dòng lệnh dùng `atc-flash-tool-cli.exe`, ví dụ `atc-flash-tool-cli.exe com-status`.
 - `atc-flash-tool-cli.exe selftest` kiểm tra các thư viện đi kèm nạp được.
-- Cài đặt và số trạm nằm ở `%APPDATA%\ATC ESP32 Flash Tool`, kết quả (CSV) ở `Documents\ATC ESP32 Flash Tool\logs`; không nằm trong thư mục exe. Chép hai thư mục này khi chuyển sang máy khác để giữ cài đặt, số trạm và danh sách board đã nạp.
+- Cài đặt và số trạm nằm ở `%APPDATA%\ATC ESP32 Flash Tool`, kết quả (CSV) ở `Documents\ATC ESP32 Flash Tool\logs`; không nằm trong thư mục exe. Chép hai thư mục này khi chuyển sang máy khác để giữ cài đặt, số trạm, mật khẩu khóa và danh sách board đã nạp; mở exe lần đầu trên máy mới thì mọi thứ bắt đầu lại từ đầu.
 - Công cụ tìm `mklittlefs.exe` trong Arduino15 của người dùng để tạo LittleFS; máy chỉ nạp (không đóng gói) không cần Arduino.
 - Windows SmartScreen hoặc phần mềm diệt virus có thể cảnh báo vì file exe chưa được ký số. Chọn **More info**, **Run anyway**, hoặc thêm thư mục vào danh sách tin cậy.
