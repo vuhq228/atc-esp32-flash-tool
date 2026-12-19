@@ -5,12 +5,14 @@ Kept free of Qt so it can be tested on its own: the table model only reads it.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
 from ..core.chips import format_size
 
 MAX_LOG_LINES = 2000
+_WRITING_AT = re.compile(r"Writing .* at (0x[0-9a-fA-F]+)")
 
 STAGE_LABEL = {
     "connect": "Kết nối",
@@ -53,6 +55,7 @@ class StationState:
     message: str = ""  # short text for the Kết quả column
     log: list[str] = field(default_factory=list)
     _regions: list[int] = field(default_factory=list)
+    _region_offsets: list[int] = field(default_factory=list)
     _region_idx: int = 0
     _last_percent: int = -1
 
@@ -102,7 +105,9 @@ class StationState:
             self.percent = None
             self._last_percent = -1
             self._region_idx = 0
-            self._regions = [r["size"] for r in ev.get("regions", [])] if self.stage == "write" else []
+            regions = ev.get("regions", []) if self.stage == "write" else []
+            self._regions = [r["size"] for r in regions]
+            self._region_offsets = [r["offset"] for r in regions]
             extra = f" ({ev['baud']} baud)" if "baud" in ev else ""
             self._add_log(f"-- {STAGE_LABEL.get(self.stage, self.stage)}{extra}")
         elif kind == "progress":
@@ -110,7 +115,18 @@ class StationState:
         elif kind == "chip":
             self.chip = {k: v for k, v in ev.items() if k != "event"}
             self._add_log(f"   Chip {self.chip['description']}, MAC {self.chip['mac']}, flash {self.flash_text}")
-        elif kind in ("note", "log"):
+        elif kind == "log":
+            text = ev.get("text", "")
+            m = _WRITING_AT.search(text)
+            if m and self.stage == "write" and int(m.group(1), 16) in self._region_offsets:
+                # esptool names each region before writing it: exact position in the combined bar
+                self._region_idx = self._region_offsets.index(int(m.group(1), 16))
+                self._last_percent = -1
+            if text.strip(" ._") == "" and self.log and self.log[-1].startswith("   "):
+                self.log[-1] += text.strip()  # connection attempt dots: one line, not one per dot
+            else:
+                self._add_log(f"   {text}")
+        elif kind == "note":
             self._add_log(f"   {ev.get('text', '')}")
         elif kind in ("warning", "retry"):
             self._add_log(f"   [CẢNH BÁO] {ev.get('text', '')}")
@@ -150,6 +166,7 @@ class StationState:
     def _progress(self, percent: int, sub: str | None) -> None:
         if self.stage == "write" and len(self._regions) > 1:
             # esptool reports each written region from 0 to 100 %: combine them by size
+            # fallback when the "Writing ... at" line is missing: a new bar starts lower
             if percent < self._last_percent and self._region_idx < len(self._regions) - 1:
                 self._region_idx += 1
             self._last_percent = percent

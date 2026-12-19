@@ -53,3 +53,27 @@ def test_registry_keeps_numbers_and_fills_gaps():
     assert reg.station_for("loc:c") == 3
     assert reg.station_for("loc:new") == 2
     assert reg.station_for("loc:new2") == 4
+
+
+def test_write_progress_follows_writing_at_lines_for_tiny_regions():
+    st = StationState()
+    st.start("x")
+    regions = [{"offset": 0x0, "size": 10}, {"offset": 0x8000, "size": 10}, {"offset": 0x10000, "size": 980}]
+    st.apply({"event": "stage", "stage": "write", "regions": regions})
+    for off in (0x0, 0x8000):
+        st.apply({"event": "log", "text": f"Writing 'x' at {off:#010x}..."})
+        st.apply({"event": "progress", "percent": 100})
+    st.apply({"event": "log", "text": "Writing 'x' at 0x00010000..."})
+    st.apply({"event": "progress", "percent": 100})  # tiny regions all reported 100 %
+    st.apply({"event": "progress", "percent": 50})
+    assert st.percent == 51
+
+
+def test_connection_dots_join_one_line():
+    st = StationState()
+    st.start("x")
+    st.apply({"event": "log", "text": "Connecting"})
+    for _ in range(5):
+        st.apply({"event": "log", "text": "."})
+    st.apply({"event": "log", "text": "_"})
+    assert st.log[-1] == "   Connecting....._"

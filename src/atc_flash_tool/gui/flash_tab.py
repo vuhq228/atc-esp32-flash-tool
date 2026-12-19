@@ -39,7 +39,7 @@ from ..core.worker import MODE_LABEL, Job, Mode
 from .ports import PortInfo, StationRegistry, filter_ports, list_ports, usb_chip_name
 from .runner import WorkerProcess, output_path
 from .settings import Settings
-from .station import StationState, Status
+from .station import MAX_LOG_LINES, StationState, Status
 
 COLUMNS = ["", "Trạm", "Cổng", "Chip USB", "Chip", "MAC", "Flash", "Tiến trình", "Kết quả"]
 COL_CHECK, COL_STATION, COL_PORT, COL_USB, COL_CHIP, COL_MAC, COL_FLASH, COL_PROGRESS, COL_RESULT = range(9)
@@ -54,6 +54,7 @@ MODE_TIP = {
 }
 NEEDS_PACKAGE = (Mode.UPDATE, Mode.FLASH)
 DESTRUCTIVE = (Mode.FLASH, Mode.ERASE)
+WRITES = (Mode.UPDATE, Mode.FLASH, Mode.ERASE)
 
 _NO_PARENT = QModelIndex()
 
@@ -69,7 +70,7 @@ class Station:
     number: int
     port: PortInfo
     connected: bool = True
-    checked: bool = True
+    checked: bool = False  # a newly plugged board is never ticked on its own
     state: StationState = field(default_factory=StationState)
     worker: WorkerProcess | None = None
     pending: Job | None = None
@@ -168,8 +169,11 @@ class ProgressDelegate(QStyledItemDelegate):
         value = index.data(Qt.ItemDataRole.UserRole)
         if value is None:
             return super().paint(painter, option, index)
+        background = index.data(Qt.ItemDataRole.BackgroundRole)
+        if background is not None:
+            painter.fillRect(option.rect, background)
         bar = QStyleOptionProgressBar()
-        bar.rect = option.rect.adjusted(2, 3, -2, -3)
+        bar.rect = option.rect.adjusted(3, 2, -3, -2)
         bar.minimum = 0
         bar.maximum = 100 if value >= 0 else 0  # 0..0 = busy
         bar.progress = max(0, value)
@@ -192,6 +196,12 @@ class FlashTab(QWidget):
         self.session_ok = 0
         self.session_err = 0
         self._job_mode: Mode | None = None
+        self._dirty: set[int] = set()
+        self._shown_log: tuple[int, int] | None = None  # (station id, lines shown)
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(150)
+        self._flush_timer.timeout.connect(self._flush)
         self._build_ui()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.scan)
@@ -267,6 +277,7 @@ class FlashTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(32)  # thick progress bars, readable from afar
         self.table.setAlternatingRowColors(False)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -415,14 +426,17 @@ class FlashTab(QWidget):
         if mode in NEEDS_PACKAGE and self.manifest is None:
             QMessageBox.warning(self, "Nạp hàng loạt", "Chế độ này cần gói firmware: bấm “Chọn gói...”.")
             return False
-        if confirm and mode in DESTRUCTIVE:
-            names = ", ".join(f"Trạm {s.number}" for s in stations)
-            ans = QMessageBox.question(
-                self,
-                MODE_LABEL[mode],
-                f"{MODE_LABEL[mode]} sẽ xóa toàn bộ flash, kể cả NVS (cấu hình WiFi, Preferences).\n\n"
-                f"Chạy trên: {names}?",
+        if confirm and mode in WRITES:
+            names = "\n".join(
+                f"  Trạm {s.number}: {s.port.device} ({usb_chip_name(s.port, self.settings.usb_ids)})" for s in stations
             )
+            if mode in DESTRUCTIVE:
+                what = f"{MODE_LABEL[mode]} sẽ xóa toàn bộ flash, kể cả NVS (cấu hình WiFi, Preferences)."
+            else:
+                what = "Flash giữ NVS sẽ ghi firmware mới, giữ NVS."
+            if mode in NEEDS_PACKAGE and self.manifest:
+                what += f"\nGói: {self.manifest.get('name', '?')} {self.manifest.get('version', '')}"
+            ans = QMessageBox.question(self, MODE_LABEL[mode], f"{what}\n\nChạy trên {len(stations)} board:\n{names}")
             if ans != QMessageBox.StandardButton.Yes:
                 return False
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -468,10 +482,19 @@ class FlashTab(QWidget):
         self._update_counts()
 
     def _on_event(self, s: Station, ev: dict) -> None:
+        # Many events per second per board: redraw on a timer, not per event.
         s.state.apply(ev)
-        if s in self.model.stations:
-            self.model.refresh(s)
-        if s is self._current_station():
+        self._dirty.add(id(s))
+        if not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    def _flush(self) -> None:
+        dirty, self._dirty = self._dirty, set()
+        for s in self.model.stations:
+            if id(s) in dirty:
+                self.model.refresh(s)
+        current = self._current_station()
+        if current is not None and id(current) in dirty:
             self._show_log()
 
     def _on_done(self, s: Station, res: dict) -> None:
@@ -531,10 +554,23 @@ class FlashTab(QWidget):
 
     def _show_log(self) -> None:
         s = self._current_station()
-        text = "\n".join(s.state.log) if s else ""
-        if self.log_view.toPlainText() != text:
-            self.log_view.setPlainText(text)
-            self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+        log = s.state.log if s else []
+        shown = self._shown_log
+        bar = self.log_view.verticalScrollBar()
+        at_end = bar.value() >= bar.maximum() - 2
+        if s is not None and shown and shown[0] == id(s) and 0 < shown[1] <= len(log) < MAX_LOG_LINES:
+            # same station: only new lines (the last shown line may have grown, e.g. dots)
+            new = log[shown[1] - 1 :]
+            cursor = self.log_view.textCursor()
+            cursor.movePosition(cursor.MoveOperation.End)
+            cursor.movePosition(cursor.MoveOperation.StartOfBlock, cursor.MoveMode.KeepAnchor)
+            cursor.insertText("\n".join(new))
+        else:
+            self.log_view.setPlainText("\n".join(log))
+            at_end = True
+        self._shown_log = (id(s), len(log)) if s else None
+        if at_end:
+            bar.setValue(bar.maximum())
 
     def _context_menu(self, pos) -> None:
         idx = self.table.indexAt(pos)

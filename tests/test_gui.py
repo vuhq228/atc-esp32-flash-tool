@@ -85,6 +85,7 @@ def test_ports_become_stations_by_usb_position(qtbot):
     win = _window(qtbot, ports)
     tab = win.flash_tab
     assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (2, "COM44")]
+    assert not any(s.checked for s in tab.model.stations)  # never ticked on their own
     # native USB chip: same hub socket, new COM number -> same station
     ports.ports[1] = _p("COM45", "1-2", 0x303A, 0x1001)
     tab.scan()
@@ -111,6 +112,7 @@ def test_run_checked_stations_in_parallel_with_limit(qtbot, monkeypatch):
     win = _window(qtbot, ports, settings)
     tab = win.flash_tab
     tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    tab._check_all(True)
     tab.start_checked()
     states = [s.state.status for s in tab.model.stations]
     assert states.count(Status.RUNNING) == 2 and states.count(Status.QUEUED) == 1
@@ -129,6 +131,7 @@ def test_unplugged_board_keeps_its_result_row(qtbot, monkeypatch):
     win = _window(qtbot, ports)
     tab = win.flash_tab
     tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    tab._check_all(True)
     tab.start_checked()
     qtbot.waitUntil(lambda: not tab.busy, timeout=30000)
     ports.ports = []
@@ -144,6 +147,7 @@ def test_stop_cancels_running_job(qtbot, monkeypatch):
     win = _window(qtbot, Ports(_p("COM7", "1-1")))
     tab = win.flash_tab
     tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    tab._check_all(True)
     tab.start_checked()
     (s,) = tab.model.stations
     qtbot.waitUntil(lambda: s.state.stage == "erase", timeout=20000)
@@ -160,6 +164,7 @@ def test_flash_needs_package_and_confirmation(qtbot, monkeypatch):
     win = _window(qtbot, Ports(_p("COM7", "1-1")))
     tab = win.flash_tab
     tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.FLASH)).setChecked(True)
+    tab._check_all(True)
     tab.start_checked()
     assert warned and "cần gói firmware" in warned[0]
     tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.ERASE)).setChecked(True)
@@ -221,3 +226,30 @@ def test_package_tab_reports_errors(qtbot, tmp_path):
     tab.wait_idle()
     assert "Không tạo được gói" in tab.result_label.text() and "PSRAM" in tab.result_label.text()
     assert not tab.btn_use.isEnabled()
+
+
+def test_update_asks_confirmation_listing_ports(qtbot, monkeypatch, tmp_path):
+    from atc_flash_tool.core.build import analyze_build
+    from atc_flash_tool.core.package import PackageOptions, build_package
+
+    from .conftest import make_build
+
+    d = make_build(tmp_path / "src", build_options=False)
+    pkg = build_package([analyze_build(d)], tmp_path / "pkg", PackageOptions(version="1.0", psram="none"))
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    asked = []
+
+    def answer(*a, **k):
+        asked.append(a[2])
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    win = _window(qtbot, Ports(_p("COM7", "1-1"), _p("COM30", "1-7", 0x1A86, 0x55D3)))
+    tab = win.flash_tab
+    assert tab.set_package(pkg.root)
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.UPDATE)).setChecked(True)
+    tab.model.stations[0].checked = True
+    tab.start_checked()
+    assert len(asked) == 1 and "Trạm 1: COM7 (CP210x)" in asked[0] and "COM30" not in asked[0]
+    assert "ATC_HASS_FW 1.0" in asked[0]
+    assert tab.model.stations[0].state.status is Status.IDLE
