@@ -17,10 +17,12 @@ The parts are sliced out of full.bin, so both always agree.
 from __future__ import annotations
 
 import datetime as _dt
+import fnmatch
 import hashlib
 import io
 import json
 import re
+import shutil
 import tempfile
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field
@@ -41,6 +43,7 @@ MANIFEST_FORMAT = "atc-esp32-flash-package"
 MANIFEST_VERSION = 1
 PRESERVE_SUBTYPES = ("nvs", "nvs_keys", *FILESYSTEM_SUBTYPES)
 PSRAM_CHOICES = ("none", "required")
+DEFAULT_EXCLUDES = ("*.bak", "*.orig", "*.tmp", "*~", ".DS_Store", "Thumbs.db", "desktop.ini", ".git*")
 
 
 class PackageError(RuntimeError):
@@ -55,6 +58,8 @@ class PackageOptions:
     filesystem: bool = True  # build LittleFS from <sketch>/data when there is a partition for it
     nvs_csv: Path | None = None  # preloaded NVS, written only by "Erase + Flash"
     mklittlefs: Path | list[str] | None = None  # None = find it in Arduino15
+    keep_filesystem_on_update: bool = True  # "Flash, keep NVS" mode also keeps spiffs/littlefs/fat
+    exclude: tuple[str, ...] = DEFAULT_EXCLUDES  # files in data/ left out of the LittleFS image
 
 
 @dataclass
@@ -137,11 +142,29 @@ def resolve_options(builds: list[BuildInfo], opts: PackageOptions) -> list[str]:
     return problems
 
 
-def _preserve_labels(build: BuildInfo) -> list[str]:
+def _preserve_labels(build: BuildInfo, keep_filesystem: bool) -> list[str]:
     table = build.partition_table
     if not table:
         return []
-    return [p.label for p in table.partitions if p.type == TYPE_DATA and p.subtype_name in PRESERVE_SUBTYPES]
+    subtypes = PRESERVE_SUBTYPES if keep_filesystem else ("nvs", "nvs_keys")
+    return [p.label for p in table.partitions if p.type == TYPE_DATA and p.subtype_name in subtypes]
+
+
+def _filtered_data_dir(data_dir: Path, exclude: tuple[str, ...], tmp_dir: Path) -> tuple[Path, list[str]]:
+    """Return data_dir itself, or a filtered copy when some files match `exclude`."""
+    files = [p for p in sorted(data_dir.rglob("*")) if p.is_file()]
+    skipped = [p for p in files if any(fnmatch.fnmatch(p.name, pat) for pat in exclude)]
+    if not skipped:
+        return data_dir, []
+    copy = tmp_dir / "data"
+    for p in files:
+        if p in skipped:
+            continue
+        dest = copy / p.relative_to(data_dir)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dest)
+    copy.mkdir(exist_ok=True)
+    return copy, [str(p.relative_to(data_dir)) for p in skipped]
 
 
 def _partition_at(build: BuildInfo, offset: int) -> Partition | None:
@@ -186,7 +209,10 @@ def _build_target(build: BuildInfo, opts: PackageOptions, root: Path, name: str,
                 mk = opts.mklittlefs or find_mklittlefs()
                 if mk is None:
                     raise PackageError("không tìm thấy mklittlefs trong Arduino15 (cài core esp32 cho Arduino IDE)")
-                image = build_littlefs(mk, build.data_dir, fs.size, tmp_dir / "littlefs.bin")
+                src_dir, skipped = _filtered_data_dir(build.data_dir, opts.exclude, tmp_dir)
+                if skipped:
+                    notes.append(f"bỏ {len(skipped)} file khỏi LittleFS: {', '.join(skipped)}")
+                image = build_littlefs(mk, src_dir, fs.size, tmp_dir / "littlefs.bin")
                 inputs.append((fs.offset, image, "filesystem", str(build.data_dir)))
                 notes.append(f"LittleFS từ {build.data_dir} ghi vào '{fs.label}' (0x{fs.offset:X})")
         elif fs is not None and build.data_dir is None:
@@ -291,7 +317,7 @@ def _build_target(build: BuildInfo, opts: PackageOptions, root: Path, name: str,
             {"label": p.label, "type": p.type_name, "subtype": p.subtype_name, "offset": p.offset, "size": p.size}
             for p in (table.partitions if table else [])
         ],
-        "preserveOnUpdate": _preserve_labels(build),
+        "preserveOnUpdate": _preserve_labels(build, opts.keep_filesystem_on_update),
         "nvsPreload": opts.nvs_csv is not None,
         "notes": notes,
     }
@@ -313,7 +339,9 @@ def build_package(builds: list[BuildInfo], out_dir: Path, opts: PackageOptions) 
     version = _safe(opts.version.strip())
     root = Path(out_dir) / f"{name}-{version}"
     if root.exists() and any(root.iterdir()):
-        raise PackageError(f"thư mục gói đã tồn tại và không trống: {root}")
+        raise PackageError(
+            f"thư mục gói đã tồn tại và không trống: {root}; đổi phiên bản, dùng --name hoặc chọn --out khác"
+        )
     root.mkdir(parents=True, exist_ok=True)
 
     targets = []

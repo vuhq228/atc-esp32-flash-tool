@@ -186,3 +186,29 @@ def test_nvs_csv_bad_encoding_reports_csv(tmp_path, build_factory):
     csv.write_text("key,type,encoding,value\natc,namespace,,\nboot,data,u8,notanumber\n")
     with pytest.raises(PackageError, match="CSV"):
         build_package([analyze_build(build_factory())], tmp_path / "out", opts(nvs_csv=csv))
+
+
+def test_backup_files_left_out_of_littlefs(tmp_path, build_factory):
+    d = build_factory(data_dir=True)
+    data = d.parent.parent / "data"
+    (data / "index.html.bak").write_text("OLD")
+    (data / "css").mkdir()
+    (data / "css" / "app.css").write_text("body{}")
+    res = build_package([analyze_build(d)], tmp_path / "out", opts())
+    t = res.targets[0]
+    fs = t.full_file.read_bytes()[0x290000 : 0x290000 + 64]
+    assert b"OLD" not in fs and b"body{}" in fs and b"<h1>ATC</h1>" in fs
+    assert any("index.html.bak" in n for n in t.notes)
+
+
+def test_update_fs_option(tmp_path, build_factory):
+    b = analyze_build(build_factory(data_dir=True))
+    res = build_package([b], tmp_path / "out", opts(keep_filesystem_on_update=False))
+    assert load_manifest(res.root)["targets"][0]["preserveOnUpdate"] == ["nvs"]
+
+
+def test_existing_package_folder_hint(tmp_path, build_factory):
+    b = analyze_build(build_factory())
+    build_package([b], tmp_path / "out", opts(filesystem=False))
+    with pytest.raises(PackageError, match="--name"):
+        build_package([b], tmp_path / "out", opts(filesystem=False))

@@ -150,6 +150,7 @@ def cmd_package(args: argparse.Namespace) -> int:
             filesystem=not args.no_fs,
             nvs_csv=Path(args.nvs_csv) if args.nvs_csv else None,
             mklittlefs=Path(args.mklittlefs) if args.mklittlefs else None,
+            keep_filesystem_on_update=not args.update_fs,
         )
         result = build_package(builds, Path(args.out), opts)
     except PackageError as e:
@@ -230,6 +231,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--build", action="append", help="chỉ đóng gói thư mục build này (lặp lại được)")
     p.add_argument("--no-fs", action="store_true", help="không tạo ảnh LittleFS từ thư mục data")
     p.add_argument("--nvs-csv", help="file CSV để nạp sẵn NVS (chỉ ghi ở chế độ Erase và Flash)")
+    p.add_argument(
+        "--update-fs",
+        action="store_true",
+        help="chế độ Flash giữ NVS vẫn ghi lại phân vùng hệ tệp (giao diện web mới, mất dữ liệu lưu trong đó)",
+    )
     p.add_argument("--mklittlefs", help="đường dẫn mklittlefs (mặc định: tìm trong Arduino15)")
     p.set_defaults(func=cmd_package)
 
