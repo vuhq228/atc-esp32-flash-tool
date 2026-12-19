@@ -1,0 +1,61 @@
+name: build-exe
+
+# Windows one-folder build with PyInstaller. Runs by hand, on version tags and on changes to the packaging files;
+# the zip is an artifact of the run.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/build-exe.yml"
+      - "pyproject.toml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      # SHA-256 repository: actions/checkout cannot fetch it yet, so check out with plain git.
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --oneline
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e . pyinstaller
+      - name: Build
+        run: pyinstaller packaging/atc-flash-tool.spec --noconfirm
+      - name: Self test (libraries and data files inside the exe)
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          dist/ATC-ESP32-Flash-Tool/atc-flash-tool-cli.exe --version
+          dist/ATC-ESP32-Flash-Tool/atc-flash-tool-cli.exe selftest --gui
+      - name: Worker output reaches a pipe from the windowed exe
+        shell: pwsh
+        run: |
+          $exe = "dist\ATC-ESP32-Flash-Tool\ATC-ESP32-Flash-Tool.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "worker","--port","COM250","--mode","info" `
+            -RedirectStandardOutput worker.out -RedirectStandardError worker.err -Wait -PassThru -NoNewWindow
+          Get-Content worker.out
+          Get-Content worker.err
+          $text = Get-Content worker.out -Raw
+          if ($text -notmatch '"event": "result"') { throw "the windowed exe printed no result line" }
+      - name: Zip
+        shell: pwsh
+        run: |
+          $v = (python -c "from atc_flash_tool import __version__; print(__version__)")
+          Compress-Archive -Path dist\ATC-ESP32-Flash-Tool -DestinationPath "ATC-ESP32-Flash-Tool-$v-win64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ATC-ESP32-Flash-Tool-win64
+          path: ATC-ESP32-Flash-Tool-*-win64.zip

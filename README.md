@@ -94,6 +94,18 @@ Lệnh `package` tạo thư mục `<tên>-<phiên bản>\` gồm `manifest.json`
 
 Lệnh `analyze` in ra chip, flash mode/tần số/dung lượng, danh sách file và địa chỉ nạp, bảng phân vùng (kèm kiểm tra MD5), vị trí `mklittlefs` trong Arduino15, cùng các lỗi và cảnh báo cấu hình. Mã thoát là 1 nếu có lỗi.
 
+## Bản exe cho Windows
+
+Không cần cài Python: giải nén thư mục `ATC-ESP32-Flash-Tool` rồi mở `ATC-ESP32-Flash-Tool.exe` (dòng lệnh: `atc-flash-tool-cli.exe`). Bản exe dựng bằng PyInstaller (một thư mục, hai file chạy dùng chung thư viện):
+
+```
+pip install -e . pyinstaller
+pyinstaller packaging/atc-flash-tool.spec --noconfirm
+dist\ATC-ESP32-Flash-Tool\atc-flash-tool-cli.exe selftest --gui
+```
+
+Workflow `build-exe` dựng trên Windows, chạy `selftest` và thử worker từ exe không có cửa sổ, rồi đưa file zip lên mục artifacts. Cài driver USB-UART, hub, số COM và những lưu ý khi chạy bản exe: [docs/cai-driver.md](docs/cai-driver.md).
+
 ## Giấy phép
 
 Mã nguồn phát hành theo giấy phép **GNU General Public License v2.0 hoặc mới hơn** (GPL-2.0-or-later), tương thích với esptool (GPL-2.0). Toàn văn giấy phép nằm trong file [LICENSE](LICENSE).
