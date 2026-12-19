@@ -7,7 +7,8 @@ which the command line turns into one JSON object per line on stdout:
     {"event": "stage", "stage": "connect", "attempt": 1, "baud": 921600}
     {"event": "chip", ...ChipInfo...}
     {"event": "progress", "stage": "write", "percent": 42}
-    {"event": "log", "text": "..."}
+    {"event": "log", "text": "..."}        (esptool output)
+    {"event": "note", "text": "..."}       (worker message worth showing to the operator)
     {"event": "result", "ok": true, ...}
 
 Every job ends with exactly one "result" event.
@@ -319,6 +320,10 @@ def _flash_full(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
         )
 
 
+def _align_up(n: int) -> int:
+    return (n + SECTOR - 1) // SECTOR * SECTOR
+
+
 def compare_partition_tables(on_chip: PartitionTable, target: dict) -> list[str]:
     """Differences between the chip's partition table and the package's, as messages."""
     want = {p["label"]: p for p in target["partitions"]}
@@ -370,23 +375,41 @@ def _flash_keep(dev: Device, info: ChipInfo, manifest: dict, emit: Emit, result:
             continue
         regions.append((int(part["offset"]), (root / part["file"]).read_bytes()))
     if keep:
-        emit({"event": "log", "text": "giữ nguyên: " + ", ".join(sorted(keep))})
+        emit({"event": "note", "text": "giữ nguyên: " + ", ".join(sorted(keep))})
     if skipped:
-        emit({"event": "log", "text": "không ghi phần của gói trong vùng giữ: " + ", ".join(skipped)})
+        emit({"event": "note", "text": "không ghi phần của gói trong vùng giữ: " + ", ".join(skipped)})
 
     full_path = root / target["full"]["file"]
     result.firmware = full_path.name
     result.sha256 = target["full"]["sha256"]
-    result.written_bytes = sum(len(d) for _, d in regions)
+
+    # Blank (0xFF) stretches of a part are erased instead of written: same result
+    # on the chip, much faster for a mostly empty 8 MB filesystem image.
+    writes: list[tuple[int, bytes]] = []
+    erases: list[tuple[int, int]] = []
+    for off, data in regions:
+        pos = 0
+        for rel, chunk in nonblank_regions(data):
+            if rel > pos:
+                erases.append((off + pos, rel - pos))
+            writes.append((off + rel, chunk))
+            pos = rel + len(chunk)
+        if pos < len(data):
+            erases.append((off + pos, _align_up(len(data) - pos)))
+    result.written_bytes = sum(len(d) for _, d in writes)
+    if erases:
+        emit({"event": "stage", "stage": "erase", "regions": [{"offset": o, "size": n} for o, n in erases]})
+        for off, size in erases:
+            dev.erase_region(off, size)
     emit(
         {
             "event": "stage",
             "stage": "write",
             "bytes": result.written_bytes,
-            "regions": [{"offset": o, "size": len(d)} for o, d in regions],
+            "regions": [{"offset": o, "size": len(d)} for o, d in writes],
         }
     )
-    dev.write(regions)
+    dev.write(writes)
 
     emit({"event": "stage", "stage": "verify"})
     for off, data in regions:
@@ -465,7 +488,7 @@ def _read_full(
         out += chunk
         if baud_idx != start_idx and len(out) < size:
             baud_idx = start_idx
-            emit({"event": "log", "text": f"qua đoạn lỗi, quay lại {bauds[baud_idx]} baud"})
+            emit({"event": "note", "text": f"qua đoạn lỗi, quay lại {bauds[baud_idx]} baud"})
             dev = relink(baud_idx)
         percent = 100 * len(out) // size
         if percent != last_percent:

@@ -228,6 +228,8 @@ def _text_event(ev: dict) -> str | None:
         )
     if kind == "progress":
         return f"   {ev['stage']} {ev['percent']}%" if ev["percent"] % 5 == 0 else None
+    if kind == "note":
+        return f"   {ev['text']}"
     if kind in ("warning", "retry"):
         return f"   [CẢNH BÁO] {ev['text']}"
     if kind == "result":

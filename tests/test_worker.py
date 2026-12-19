@@ -60,6 +60,11 @@ class FakeDevice:
         self.calls.append("erase")
         self.flash[:] = b"\xff" * len(self.flash)
 
+    def erase_region(self, offset, size):
+        assert offset % 0x1000 == 0 and size % 0x1000 == 0
+        self.calls.append("erase_region")
+        self.flash[offset : offset + size] = b"\xff" * size
+
     def write(self, regions):
         self.calls.append("write")
         if self.fail_writes:
@@ -310,10 +315,13 @@ def test_update_keeps_nvs_rewrites_app_fs_and_otadata(tmp_path):
         "connect",
         "info",
         "check_table",
+        "erase",
         "write",
         "verify",
         "reset",
     ]
+    assert any(e["event"] == "note" and "nvs" in e["text"] for e in events)
+    assert result.written_bytes < 0x200000  # blank part of the 1.5 MB LittleFS image erased, not written
 
 
 def test_update_with_keep_fs(tmp_path):
