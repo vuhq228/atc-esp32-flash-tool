@@ -1,4 +1,4 @@
-"""Command line entry point. The GUI comes later; for now: `analyze`."""
+"""Command line entry point. Without a command (or with `gui`) the window opens."""
 
 from __future__ import annotations
 
@@ -267,9 +267,19 @@ def cmd_worker(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_gui(_args: argparse.Namespace) -> int:
+    from .gui.app import main as gui_main
+
+    return gui_main()
+
+
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
+    if hasattr(sys.stdout, "reconfigure") and sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8")
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        argv = ["gui"]
     parser = argparse.ArgumentParser(prog="atc-flash-tool", description="ATC ESP32 Flash Tool")
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -311,6 +321,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-reset", action="store_true", help="không reset chip sau khi xong")
     p.add_argument("--text", action="store_true", help="in dạng chữ thay vì JSON")
     p.set_defaults(func=cmd_worker)
+
+    p = sub.add_parser("gui", help="mở cửa sổ ứng dụng (mặc định khi chạy không có lệnh)")
+    p.set_defaults(func=cmd_gui)
 
     args = parser.parse_args(argv)
     return args.func(args)

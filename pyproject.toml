@@ -13,13 +13,18 @@ requires-python = ">=3.11"
 dependencies = [
     "esptool==5.7.0",
     "esp-idf-nvs-partition-gen>=0.4,<1",
+    "pyserial>=3.5",
+    "PySide6-Essentials>=6.8",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pytest-qt>=4.4"]
 
 [project.scripts]
 atc-flash-tool = "atc_flash_tool.cli:main"
+
+[project.gui-scripts]
+atc-flash-tool-gui = "atc_flash_tool.gui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

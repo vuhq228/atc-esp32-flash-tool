@@ -43,6 +43,11 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -e .[dev]
 
+# Mở cửa sổ ứng dụng (2 tab: Đóng gói, Nạp hàng loạt)
+atc-flash-tool
+# hoặc không có cửa sổ dòng lệnh đi kèm:
+atc-flash-tool-gui
+
 # Phân tích bản build (đường dẫn sketch, build\ hoặc build\esp32.esp32.<board>\)
 atc-flash-tool analyze D:\duong\dan\toi\sketch
 atc-flash-tool analyze D:\duong\dan\toi\sketch --json
@@ -53,7 +58,7 @@ atc-flash-tool package D:\duong\dan\toi\sketch --out D:\FirmwarePackages --fw-ve
 # So bản đọc full flash từ chip mẫu với gói
 atc-flash-tool compare chip_mau.bin D:\FirmwarePackages\ATC_HASS_FW-2.0.1
 
-# Nạp một board (worker; giao diện sau này gọi lệnh này cho từng cổng)
+# Nạp một board (worker; giao diện gọi lệnh này cho từng cổng)
 atc-flash-tool worker --port COM7 --mode info --text
 atc-flash-tool worker --port COM7 --mode flash --package D:\FirmwarePackages\ATC_HASS_FW-2.0.1 --text
 atc-flash-tool worker --port COM7 --mode update --package D:\FirmwarePackages\ATC_HASS_FW-2.0.2 --text
@@ -63,6 +68,12 @@ atc-flash-tool worker --port COM7 --mode erase --text
 # Chạy test
 pytest
 ```
+
+### Giao diện
+
+- **Tab Đóng gói:** chọn thư mục sketch (đã chạy Sketch > Export Compiled Binary). Bảng liệt kê mọi bản build với chip, flash, PSRAM, bảng phân vùng và kết quả kiểm tra; bấm một dòng để xem chi tiết và cảnh báo. Bản sao lưu (thư mục build đã đổi tên) không được tích sẵn. Nhập phiên bản firmware, chọn PSRAM, thư mục lưu rồi bấm **Tạo gói**; **Dùng gói này ở tab Nạp** chuyển sang tab Nạp với gói vừa tạo. Lựa chọn tên gói, PSRAM và giữ hệ tệp được nhớ theo từng sketch.
+- **Tab Nạp hàng loạt:** công cụ quét cổng COM mỗi giây và chỉ hiện cổng có VID:PID của chip USB-UART thường gặp trên board ESP32 (CP210x, CH340, CH9102, CH343, FTDI, USB gốc của ESP). Mỗi vị trí cắm USB được gán một số trạm cố định, lưu giữa các lần mở, nên “Trạm 3” luôn là cùng một cổng trên hub kể cả khi số COM đổi. Chọn gói, chọn chế độ, tích các trạm rồi bấm **Bắt đầu**; mỗi trạm chạy một worker riêng, tối đa số board cùng lúc theo Cài đặt (mặc định 20). Gói có nhiều dòng chip thì mỗi trạm tự lấy phần đúng với chip đọc được. Erase và Flash, Chỉ Erase hỏi xác nhận trước vì xóa NVS. Bấm vào một dòng để xem nhật ký; chuột phải để chạy lại một trạm, đọc full flash ra file, dừng trạm hoặc sao chép MAC.
+- **Cài đặt:** baud thử lần lượt, số board cùng lúc, thời gian hết giờ mỗi board, thư mục lưu bản đọc full flash, danh sách VID:PID, đánh số lại các trạm. Cài đặt lưu ở `%APPDATA%\ATC ESP32 Flash Tool\settings.json`.
 
 Chế độ `update` (Flash giữ NVS) ghi từng phần trong `parts\` của gói, bỏ qua các phân vùng trong `preserveOnUpdate` (luôn có `nvs`, `nvs_keys`; thêm phân vùng hệ tệp nếu gói được tạo với `--keep-fs`), và vẫn ghi `otadata` để chip khởi động app mới. Công cụ đọc bảng phân vùng trên chip trước; nếu khác bảng trong gói thì từ chối và yêu cầu dùng Erase và Flash.
 
