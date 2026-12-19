@@ -75,7 +75,7 @@ def _p(dev, loc, vid=0x10C4, pid=0xEA60):
 
 def _window(qtbot, ports, settings=None):
     win = MainWindow(settings or Settings(), port_lister=ports)
-    qtbot.addWidget(win)
+    qtbot.addWidget(win, before_close_func=lambda w: w.package_tab.wait_idle())
     win.flash_tab.timer.stop()  # tests call scan() themselves
     return win
 
@@ -191,6 +191,7 @@ def test_package_tab_creates_package_and_hands_it_to_flash_tab(qtbot, tmp_path):
     with qtbot.waitSignal(tab.package_created, timeout=30000) as sig:
         tab.create_package()
     root = sig.args[0]
+    tab.wait_idle()
     assert (root / "manifest.json").is_file()
     tab.btn_use.click()
     assert win.flash_tab.manifest is not None and win.flash_tab.manifest["version"] == "2.1.4"
@@ -217,5 +218,6 @@ def test_package_tab_reports_errors(qtbot, tmp_path):
     tab.out_edit.setText(str(tmp_path / "out"))
     tab.create_package()  # PSRAM left on "Theo build" but the build does not say
     qtbot.waitUntil(lambda: tab.btn_create.isEnabled(), timeout=30000)
+    tab.wait_idle()
     assert "Không tạo được gói" in tab.result_label.text() and "PSRAM" in tab.result_label.text()
     assert not tab.btn_use.isEnabled()

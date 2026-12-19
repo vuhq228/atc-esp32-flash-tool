@@ -150,6 +150,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.flash_tab.stop_all()
+        self.package_tab.wait_idle()
         try:
             self.settings.save()
         except OSError:

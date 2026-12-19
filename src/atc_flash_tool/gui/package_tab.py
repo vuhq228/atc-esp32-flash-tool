@@ -308,6 +308,11 @@ class PackageTab(QWidget):
         self._thread.finished.connect(lambda: self.btn_create.setEnabled(True))
         self._thread.start()
 
+    def wait_idle(self) -> None:
+        """Block until a running "Tạo gói" finishes (Qt aborts if a running QThread is destroyed)."""
+        if self._thread is not None:
+            self._thread.wait()
+
     def _created(self, result: PackageResult) -> None:
         self.last_result = result
         lines = [f"<b>Đã tạo gói:</b> {html.escape(str(result.root))}"]
