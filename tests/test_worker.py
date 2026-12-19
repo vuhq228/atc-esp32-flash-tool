@@ -399,3 +399,14 @@ def test_update_erases_only_dirty_blocks_of_blank_regions(tmp_path):
     assert result.ok, result.error
     assert erased == [(dirty, 0x10000)]
     assert bytes(dev.flash[dirty : dirty + 0x10000]) == b"\xff" * 0x10000
+
+
+def test_skip_board_already_done(tmp_path):
+    pkg = _s3_pkg(tmp_path, "a", "1.0")
+    dev = FakeDevice(chip_info())
+    mac = chip_info().mac.lower()
+    result, _ = run(Job(port="COM44", mode=Mode.FLASH, package=pkg.root, skip_macs=frozenset({mac.upper()})), dev)
+    assert not result.ok and result.skipped and "đã nạp OK" in result.error
+    assert "erase" not in dev.calls and "write" not in dev.calls
+    result, _ = run(Job(port="COM44", mode=Mode.INFO, skip_macs=frozenset({mac.upper()})), dev)
+    assert result.ok  # reading is always allowed

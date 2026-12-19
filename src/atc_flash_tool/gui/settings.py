@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -22,6 +24,10 @@ def app_dir() -> Path:
     return Path.home() / ".config" / "atc-esp32-flash-tool"
 
 
+def _hash(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 200_000).hex()
+
+
 @dataclass
 class Settings:
     bauds: list[int] = field(default_factory=lambda: list(DEFAULT_BAUDS))
@@ -35,6 +41,12 @@ class Settings:
     package_out: str = ""
     dump_dir: str = ""
     mode: str = "update"
+    log_dir: str = ""
+    skip_done: bool = False  # “Bỏ qua board đã nạp”: MAC already OK in a results file
+    # configuration lock: PBKDF2 of the password; locked survives restarts
+    lock_salt: str = ""
+    lock_hash: str = ""
+    locked: bool = False
     # per sketch folder: {"name", "psram", "keep_fs"} used last time
     package_presets: dict[str, dict] = field(default_factory=dict)
 
@@ -57,6 +69,21 @@ class Settings:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
+
+    def log_folder(self) -> Path:
+        if self.log_dir:
+            return Path(self.log_dir)
+        if os.environ.get("ATC_FLASH_TOOL_HOME"):
+            return app_dir() / "logs"
+        docs = Path.home() / "Documents"
+        return (docs if docs.is_dir() else app_dir()) / APP_NAME / "logs"
+
+    def set_password(self, password: str) -> None:
+        self.lock_salt = os.urandom(16).hex()
+        self.lock_hash = _hash(password, self.lock_salt)
+
+    def check_password(self, password: str) -> bool:
+        return bool(self.lock_hash) and hmac.compare_digest(_hash(password, self.lock_salt), self.lock_hash)
 
     def dump_folder(self) -> Path:
         return Path(self.dump_dir) if self.dump_dir else app_dir() / "dumps"

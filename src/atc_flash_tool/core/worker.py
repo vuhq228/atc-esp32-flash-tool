@@ -59,12 +59,17 @@ class Job:
     output: Path | None = None  # dump file (READ)
     bauds: tuple[int, ...] = DEFAULT_BAUDS
     reset_after: bool = True
+    skip_macs: frozenset[str] = frozenset()  # boards already done: report and write nothing
 
 
 class JobError(RuntimeError):
     def __init__(self, message: str, hint: str | None = None):
         super().__init__(message)
         self.hint = hint
+
+
+class SkipJob(JobError):
+    """The board was already done (its MAC is in the results file): nothing written."""
 
 
 @dataclass
@@ -81,6 +86,7 @@ class JobResult:
     baud: int | None = None
     error: str | None = None
     hint: str | None = None
+    skipped: bool = False
     warnings: list[str] = field(default_factory=list)
 
 
@@ -182,6 +188,7 @@ def run_job(job: Job, device_factory: Callable[[], Device], emit: Emit) -> JobRe
     except JobError as e:
         result.error = str(e)
         result.hint = e.hint
+        result.skipped = isinstance(e, SkipJob)
     except Exception as e:  # esptool FatalError, serial errors...
         msg = str(e) or type(e).__name__
         result.error = msg
@@ -226,6 +233,11 @@ def _run(job: Job, device_factory: Callable[[], Device], emit: Emit, result: Job
             info = dev.info()
             result.chip = asdict(info)
             emit({"event": "chip", **asdict(info)})
+            if info.mac.upper() in job.skip_macs and job.mode not in (Mode.INFO, Mode.READ):
+                raise SkipJob(
+                    f"MAC {info.mac} đã nạp OK trước đó, bỏ qua",
+                    "Board này đã có trong file kết quả. Bỏ tích “Bỏ qua board đã nạp” nếu muốn nạp lại.",
+                )
 
             if job.mode is Mode.INFO:
                 pass

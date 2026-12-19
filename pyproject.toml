@@ -15,6 +15,7 @@ dependencies = [
     "esp-idf-nvs-partition-gen>=0.4,<1",
     "pyserial>=3.5",
     "PySide6-Essentials>=6.8",
+    "openpyxl>=3.1",
 ]
 
 [project.optional-dependencies]

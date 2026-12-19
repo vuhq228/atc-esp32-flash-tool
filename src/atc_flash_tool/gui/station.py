@@ -32,6 +32,7 @@ class Status(StrEnum):
     RUNNING = "running"
     OK = "ok"
     ERROR = "error"
+    SKIPPED = "skipped"
     CANCELLED = "cancelled"
 
 
@@ -41,6 +42,7 @@ STATUS_LABEL = {
     Status.RUNNING: "Đang chạy",
     Status.OK: "OK",
     Status.ERROR: "LỖI",
+    Status.SKIPPED: "Bỏ qua",
     Status.CANCELLED: "Đã dừng",
 }
 
@@ -142,6 +144,10 @@ class StationState:
             self.status = Status.OK
             self.message = f"OK ({result.get('seconds', 0)} s)"
             self._add_log(f"=> OK sau {result.get('seconds', 0)} s")
+        elif result.get("skipped"):
+            self.status = Status.SKIPPED
+            self.message = result.get("error") or "đã nạp, bỏ qua"
+            self._add_log(f"=> BỎ QUA: {self.message}")
         else:
             self.status = Status.ERROR
             self.message = result.get("error") or "lỗi không rõ"
