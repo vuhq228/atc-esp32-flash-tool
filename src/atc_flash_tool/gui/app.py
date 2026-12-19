@@ -158,9 +158,6 @@ class MainWindow(QMainWindow):
         self.btn_lock = QPushButton()
         self.btn_lock.clicked.connect(self.toggle_lock)
         row.addWidget(self.btn_lock)
-        self.btn_settings = QPushButton("Cài đặt")
-        self.btn_settings.clicked.connect(self.open_settings)
-        row.addWidget(self.btn_settings)
         self.tabs.setCornerWidget(corner)
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
@@ -321,7 +318,6 @@ class MainWindow(QMainWindow):
             if locked
             else "Khóa gói, chế độ, cài đặt và tab Đóng gói bằng mật khẩu (công nhân chỉ bấm Bắt đầu/Dừng)"
         )
-        self.btn_settings.setEnabled(not locked)
         self.package_tab.setEnabled(not locked)
         self.tabs.setTabEnabled(self.tabs.indexOf(self.package_tab), not locked)
         self.tabs.setTabEnabled(self.tabs.indexOf(self.com_tab), not locked)

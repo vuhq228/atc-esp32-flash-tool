@@ -380,7 +380,7 @@ def test_lock_configuration_with_password(qtbot, monkeypatch):
     win = _window(qtbot, Ports())
     win.toggle_lock()  # sets the password, locks
     assert win.settings.locked and win.settings.lock_hash and "1234" not in win.settings.lock_hash
-    assert not win.package_tab.isEnabled() and not win.btn_settings.isEnabled()
+    assert not win.package_tab.isEnabled() and not win.act_settings.isEnabled()
     assert not win.tabs.isTabEnabled(win.tabs.indexOf(win.com_tab))
     assert not win.flash_tab.btn_pkg.isEnabled() and not win.flash_tab.mode_group.button(0).isEnabled()
     assert win.flash_tab.btn_start.isEnabled()
