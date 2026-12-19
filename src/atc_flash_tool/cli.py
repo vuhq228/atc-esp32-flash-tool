@@ -335,10 +335,24 @@ def cmd_com_pin(args: argparse.Namespace) -> int:
     results = comports.set_pins([x.upper() for x in args.add or []], [x.upper() for x in args.remove or []])
     text = json.dumps(results, ensure_ascii=False, indent=2)
     if args.result:
-        Path(args.result).write_text(text, encoding="utf-8")
+        Path(args.result).write_text(text, encoding="utf-8")  # the dialog that started us keeps the record
     else:
         print(text)
+        _remember_pins(results)
     return 0 if all(r.get("ok") for r in results) else 1
+
+
+def _remember_pins(results: list[dict]) -> None:
+    """Direct command line use: note what was pinned so the dialog can unpin it later."""
+    from .gui.settings import Settings
+
+    settings = Settings.load()
+    mine = set(settings.pinned_by_tool)
+    for r in results:
+        if r.get("ok"):
+            (mine.add if r.get("action") == "pin" else mine.discard)(r["usb_id"])
+    settings.pinned_by_tool = sorted(mine)
+    settings.save()
 
 
 def cmd_gui(_args: argparse.Namespace) -> int:

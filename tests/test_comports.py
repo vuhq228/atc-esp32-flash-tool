@@ -123,3 +123,23 @@ def test_remove_hidden_refuses_unreadable_state_and_non_hidden_ids(monkeypatch):
     res = comports.remove_hidden([plugged, "USB\\VID_0000&PID_0000\\ZZZ"])
     assert all(r["skipped"] and not r["ok"] for r in res)
     assert calls == []  # pnputil never ran
+
+
+def test_com_pin_command_line_remembers_what_it_pinned(monkeypatch, tmp_path, capsys):
+    from atc_flash_tool import cli
+    from atc_flash_tool.core import comports
+    from atc_flash_tool.gui.settings import Settings
+
+    monkeypatch.setenv("ATC_FLASH_TOOL_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        comports,
+        "set_pins",
+        lambda add, remove: (
+            [{"usb_id": u, "action": "pin", "ok": True} for u in add]
+            + [{"usb_id": u, "action": "unpin", "ok": True} for u in remove]
+        ),
+    )
+    assert cli.main(["com-pin", "--add", "1a86:55d3"]) == 0
+    assert Settings.load().pinned_by_tool == ["1A86:55D3"]
+    assert cli.main(["com-pin", "--remove", "1A86:55D3"]) == 0
+    assert Settings.load().pinned_by_tool == []
