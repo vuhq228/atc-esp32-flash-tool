@@ -147,6 +147,7 @@ class MainWindow(QMainWindow):
         self.com_tab = ComPortsTab(self.settings, self._com_change_refused)
         self.tabs.addTab(self.com_tab, "Dọn COM")
         self.tabs.currentChanged.connect(self._tab_changed)
+        self.flash_tab.start_blocker = self._flash_blocker
         self.tabs.setCurrentWidget(self.flash_tab)
         self.setCentralWidget(self.tabs)
         corner = QWidget()
@@ -200,6 +201,9 @@ class MainWindow(QMainWindow):
         if locked and self.tabs.currentWidget() is self.com_tab:
             self.tabs.setCurrentWidget(self.flash_tab)
         self.flash_tab._apply_lock_state()
+
+    def _flash_blocker(self) -> str | None:
+        return "Đang dọn/cố định cổng COM: chờ xong rồi mới nạp." if self.com_tab.busy else None
 
     def _tab_changed(self, _index: int) -> None:
         if self.tabs.currentWidget() is self.com_tab:

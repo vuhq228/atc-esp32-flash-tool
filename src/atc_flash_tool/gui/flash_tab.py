@@ -255,6 +255,7 @@ class FlashTab(QWidget):
         self._retry_timer.setInterval(5000)
         self._retry_timer.timeout.connect(self.flush_rows)
         self.auto_run = False
+        self.start_blocker = lambda: None  # reason why nothing may start now (set by the main window), or None
         self._skip_macs: frozenset[str] = frozenset()
         self._dirty: set[int] = set()
         self._shown_log: tuple[int, int] | None = None  # (station id, lines shown)
@@ -530,6 +531,10 @@ class FlashTab(QWidget):
 
     def start(self, stations: list[Station], mode: Mode | None = None, confirm: bool = True) -> bool:
         mode = mode or self.mode
+        if reason := self.start_blocker():
+            if confirm:
+                QMessageBox.warning(self, "Nạp hàng loạt", reason)
+            return False
         if mode in NEEDS_PACKAGE and self.manifest is None:
             QMessageBox.warning(self, "Nạp hàng loạt", "Chế độ này cần gói firmware: bấm “Chọn gói...”.")
             return False

@@ -193,6 +193,10 @@ class ComPortsTab(QWidget):
         self._worker.done.connect(lambda res: (self._busy(False), then(res)))
         self._worker.start()
 
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
+
     def wait_idle(self) -> None:
         if self._worker is not None:
             self._worker.wait()

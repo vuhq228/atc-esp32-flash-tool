@@ -558,3 +558,12 @@ def test_com_tab_loads_only_when_first_opened(qtbot):
     win.tabs.setCurrentWidget(win.flash_tab)
     win.tabs.setCurrentWidget(win.com_tab)  # no second load
     assert win.com_tab._did_load
+
+
+def test_flash_start_refused_while_com_tab_works(qtbot, monkeypatch):
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    win = _window(qtbot, Ports())
+    win.flash_tab.start_blocker = lambda: "Đang dọn cổng COM"
+    assert win.flash_tab.start([]) is False and warned == ["Đang dọn cổng COM"]
+    assert win.flash_tab.start([], confirm=False) is False and len(warned) == 1  # auto-run stays quiet
