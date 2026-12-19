@@ -59,5 +59,6 @@ elif scenario == "crash":
     print("Traceback: boom", file=sys.stderr, flush=True)
     sys.exit(3)
 elif scenario == "hang":
+    emit({"event": "chip", **chip})
     emit({"event": "stage", "stage": "erase"})
     time.sleep(60)

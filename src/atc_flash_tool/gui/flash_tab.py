@@ -614,6 +614,10 @@ class FlashTab(QWidget):
             self._show_log()
 
     def _on_done(self, s: Station, res: dict) -> None:
+        if not res.get("chip") and s.state.chip:
+            # stopped, timed out or crashed: the result has no chip, but this run read it
+            # (start() clears it); the CSV row needs the MAC so “Bỏ qua” knows the board was touched
+            res["chip"] = s.state.chip
         if res.get("cancelled"):
             s.state.cancel()
         else:

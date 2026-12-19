@@ -157,6 +157,8 @@ def test_stop_cancels_running_job(qtbot, monkeypatch):
     tab.stop_all()
     qtbot.waitUntil(lambda: not tab.busy, timeout=20000)
     assert s.state.status is Status.CANCELLED
+    (row,) = tab.session_rows()
+    assert row["ket_qua"] == "ĐÃ DỪNG" and row["mac"] == "C4:9E:7E:38:52:C0"  # board touched: not “done”
 
 
 def test_flash_needs_package_and_confirmation(qtbot, monkeypatch):
