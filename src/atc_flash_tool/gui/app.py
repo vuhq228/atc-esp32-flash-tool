@@ -25,14 +25,16 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from .com_dialog import open_dialog as open_com_dialog
 from .flash_tab import FlashTab
 from .package_tab import PackageTab
 from .settings import APP_NAME, Settings, app_dir
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, settings: Settings, parent=None):
+    def __init__(self, settings: Settings, parent=None, can_change=lambda: None):
         super().__init__(parent)
+        self.can_change = can_change
         self.setWindowTitle("Cài đặt")
         self.settings = settings
         form = QFormLayout(self)
@@ -67,6 +69,9 @@ class SettingsDialog(QDialog):
         form.addRow("Chip USB-UART (VID:PID tên):", self.usb)
         btn = QPushButton("Đặt mật khẩu khóa cấu hình...")
         btn.clicked.connect(lambda: ask_new_password(self, self.settings))
+        form.addRow("", btn)
+        btn = QPushButton("Cổng COM trên Windows (dọn cổng ẩn, cố định số COM)...")
+        btn.clicked.connect(lambda: open_com_dialog(self.settings, self.can_change, self))
         form.addRow("", btn)
         btn = QPushButton("Đánh số lại các trạm")
         btn.setToolTip("Quên vị trí USB đã gán; trạm được đánh số lại theo thứ tự cắm")
@@ -200,7 +205,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         self.flash_tab.auto_run_off()  # new VID:PID list would look like boards just plugged in
-        dlg = SettingsDialog(self.settings, self)
+        dlg = SettingsDialog(self.settings, self, can_change=self._com_change_refused)
         if dlg.exec():
             if dlg._reset:
                 self.flash_tab.registry.reset()
@@ -210,6 +215,13 @@ class MainWindow(QMainWindow):
             self.flash_tab.set_log_folder(self.settings.log_folder())
             self.flash_tab.scan()
             self.settings.save()
+
+    def _com_change_refused(self) -> str | None:
+        if self.flash_tab.busy:
+            return "Đang nạp board: chờ xong rồi mới dọn hoặc cố định cổng COM."
+        if self.flash_tab.auto_run:
+            return "Tắt “Tự chạy khi cắm” trước khi dọn hoặc cố định cổng COM."
+        return None
 
     def closeEvent(self, event):
         if self.flash_tab.busy:

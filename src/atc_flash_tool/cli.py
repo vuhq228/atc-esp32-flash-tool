@@ -273,6 +273,88 @@ def cmd_worker(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def _usb_ids() -> dict[str, str]:
+    try:
+        from .gui.settings import Settings
+
+        return Settings.load().usb_ids
+    except Exception:
+        from .gui.ports import DEFAULT_USB_IDS
+
+        return dict(DEFAULT_USB_IDS)
+
+
+def cmd_com_status(args: argparse.Namespace) -> int:
+    from .core import comports
+
+    devices = comports.list_com_devices()
+    reserved = comports.read_comdb()
+    usb = _usb_ids()
+    if args.json:
+        payload = {
+            "devices": [comports.asdict(d) for d in devices],
+            "reserved": sorted(reserved),
+            "pins": sorted(comports.read_pins()),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    print(comports.summarize(devices, reserved).text(usb))
+    for d in sorted(devices, key=lambda d: (d.present is False, d.com_number or 10_000)):
+        state = "đang cắm" if d.present else "ẩn"
+        print(f"  {d.port or '?':<7} {state:<9} {d.usb_id or '':<10} {d.serial or '':<14} {d.name}")
+    pins = comports.read_pins()
+    print("Cố định số COM theo lỗ cắm: " + (", ".join(sorted(pins)) if pins else "chưa có"))
+    return 0
+
+
+def cmd_com_clean(args: argparse.Namespace) -> int:
+    from .core import comports
+
+    if args.ids_file:
+        ids = [x.strip() for x in Path(args.ids_file).read_text(encoding="utf-8-sig").splitlines() if x.strip()]
+    else:
+        cands = comports.cleanup_candidates(comports.list_com_devices(), _usb_ids(), comports.read_pins())
+        ids = [d.instance_id for d, ticked in cands if ticked]
+    if args.dry_run:
+        for iid in ids:
+            print(iid)
+        print(f"{len(ids)} cổng ẩn sẽ được gỡ (chạy lại không có --dry-run, với quyền Administrator)")
+        return 0
+    results = comports.remove_hidden(ids)
+    text = json.dumps(results, ensure_ascii=False, indent=2)
+    if args.result:
+        Path(args.result).write_text(text, encoding="utf-8")
+    else:
+        print(text)
+    return 0 if all(r.get("ok") for r in results) else 1
+
+
+def cmd_com_pin(args: argparse.Namespace) -> int:
+    from .core import comports
+
+    results = comports.set_pins([x.upper() for x in args.add or []], [x.upper() for x in args.remove or []])
+    text = json.dumps(results, ensure_ascii=False, indent=2)
+    if args.result:
+        Path(args.result).write_text(text, encoding="utf-8")  # the dialog that started us keeps the record
+    else:
+        print(text)
+        _remember_pins(results)
+    return 0 if all(r.get("ok") for r in results) else 1
+
+
+def _remember_pins(results: list[dict]) -> None:
+    """Direct command line use: note what was pinned so the dialog can unpin it later."""
+    from .gui.settings import Settings
+
+    settings = Settings.load()
+    mine = set(settings.pinned_by_tool)
+    for r in results:
+        if r.get("ok"):
+            (mine.add if r.get("action") == "pin" else mine.discard)(r["usb_id"])
+    settings.pinned_by_tool = sorted(mine)
+    settings.save()
+
+
 def cmd_gui(_args: argparse.Namespace) -> int:
     from .gui.app import main as gui_main
 
@@ -328,6 +410,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--skip-macs", help="file danh sách MAC đã nạp (mỗi dòng một MAC): board có MAC này không bị ghi")
     p.add_argument("--text", action="store_true", help="in dạng chữ thay vì JSON")
     p.set_defaults(func=cmd_worker)
+
+    p = sub.add_parser("com-status", help="liệt kê cổng COM Windows đang lưu (cả cổng ẩn), số COM bị giữ")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_com_status)
+    p = sub.add_parser("com-clean", help="gỡ cổng COM ẩn của chip nạp ESP32 (cần Administrator)")
+    p.add_argument("--ids-file", help="file danh sách InstanceId cần gỡ, mỗi dòng một mục")
+    p.add_argument("--dry-run", action="store_true", help="chỉ liệt kê, không gỡ")
+    p.add_argument("--result", help="ghi kết quả JSON vào file này")
+    p.set_defaults(func=cmd_com_clean)
+    p = sub.add_parser("com-pin", help="cố định số COM theo lỗ cắm cho một loại chip (cần Administrator)")
+    p.add_argument("--add", action="append", help="VID:PID cần cố định, ví dụ 1A86:55D3")
+    p.add_argument("--remove", action="append", help="VID:PID bỏ cố định")
+    p.add_argument("--result", help="ghi kết quả JSON vào file này")
+    p.set_defaults(func=cmd_com_pin)
 
     p = sub.add_parser("gui", help="mở cửa sổ ứng dụng (mặc định khi chạy không có lệnh)")
     p.set_defaults(func=cmd_gui)
