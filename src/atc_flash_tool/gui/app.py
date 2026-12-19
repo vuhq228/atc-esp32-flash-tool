@@ -328,6 +328,7 @@ class MainWindow(QMainWindow):
         if locked and self.tabs.currentWidget() is self.com_tab:
             self.tabs.setCurrentWidget(self.flash_tab)
         self.flash_tab._apply_lock_state()
+        self._sync_menus()  # shortcuts follow the lock without waiting for a menu to open
 
     def _flash_blocker(self) -> str | None:
         return "Đang dọn/cố định cổng COM: chờ xong rồi mới nạp." if self.com_tab.busy else None

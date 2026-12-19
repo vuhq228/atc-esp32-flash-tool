@@ -87,6 +87,7 @@ class ComPortsTab(QWidget):
         self.can_change = can_change
         self.backend = backend or Backend()
         self._did_load = False
+        self._writing = False
         self.devices: list[ComDevice] = []
         self.candidates: list[tuple[ComDevice, bool]] = []
         self.pins: set[str] = set()
@@ -187,15 +188,18 @@ class ComPortsTab(QWidget):
             b.setEnabled(not on)
         self.btn_printer.setEnabled(not on and bool(self.printer_stale))
 
-    def _run(self, fn, then) -> None:
+    def _run(self, fn, then, writes: bool = False) -> None:
+        """`writes`: the job changes Windows (clean, pin): flashing is refused meanwhile. Reading never blocks."""
         self._busy(True)
+        self._writing = writes
         self._worker = Worker(fn, self)
-        self._worker.done.connect(lambda res: (self._busy(False), then(res)))
+        self._worker.done.connect(lambda res: (setattr(self, "_writing", False), self._busy(False), then(res)))
         self._worker.start()
 
     @property
     def busy(self) -> bool:
-        return self._worker is not None and self._worker.isRunning()
+        """True while a job that changes Windows runs (not while only reading)."""
+        return self._writing
 
     def wait_idle(self) -> None:
         if self._worker is not None:
@@ -332,7 +336,7 @@ class ComPortsTab(QWidget):
             f"Đã lưu danh sách vào {backup}" + ("" if reg_ok else " (không xuất được bảng số COM)")
         )
         args = ["com-clean", "--ids-file", str(ids_file), "--result", str(result_file)]
-        self._run(lambda: self.backend.run_elevated(args), lambda res: self._cleaned(res, result_file))
+        self._run(lambda: self.backend.run_elevated(args), lambda res: self._cleaned(res, result_file), writes=True)
 
     def _cleaned(self, res, result_file: Path) -> None:
         kind, code = res
@@ -386,7 +390,9 @@ class ComPortsTab(QWidget):
             return
         result_file = folder / f"{stamp}_ket-qua-cong-may-in.json"
         args = ["printer-ports-clean", "--result", str(result_file)]
-        self._run(lambda: self.backend.run_elevated(args), lambda res: self._printer_cleaned(res, result_file))
+        self._run(
+            lambda: self.backend.run_elevated(args), lambda res: self._printer_cleaned(res, result_file), writes=True
+        )
 
     def _printer_cleaned(self, res, result_file: Path) -> None:
         kind, code = res
@@ -440,7 +446,9 @@ class ComPortsTab(QWidget):
         args = ["com-pin", "--result", str(result_file)]
         for t in types:
             args += ["--add" if on else "--remove", t]
-        self._run(lambda: self.backend.run_elevated(args), lambda res: self._pinned(res, result_file, types, on))
+        self._run(
+            lambda: self.backend.run_elevated(args), lambda res: self._pinned(res, result_file, types, on), writes=True
+        )
 
     def _pinned(self, res, result_file: Path, types: list[str], on: bool) -> None:
         kind, code = res

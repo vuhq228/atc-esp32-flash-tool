@@ -595,3 +595,21 @@ def test_menu_bar_follows_lock_and_checkboxes(qtbot, monkeypatch):
     monkeypatch.setattr("atc_flash_tool.gui.app.SettingsDialog", lambda *a, **k: called.append(1))
     win.open_settings()  # shortcut path while locked
     assert called == []
+
+
+def test_com_tab_only_reports_busy_while_writing(qtbot, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    win = _window(qtbot, Ports())
+    tab = win.com_tab
+    tab.backend = FakeComBackend()
+    tab.ensure_loaded()
+    assert not tab.busy  # reading the list never blocks auto-run or flashing
+    qtbot.waitUntil(lambda: tab.hidden_table.rowCount() == 2, timeout=5000)
+    tab.wait_idle()
+    seen = []
+    orig = tab.backend.run_elevated
+    tab.backend.run_elevated = lambda args: (seen.append(tab.busy), orig(args))[1]
+    tab.clean()
+    qtbot.waitUntil(lambda: bool(seen) and tab.btn_clean.isEnabled(), timeout=5000)
+    tab.wait_idle()
+    assert seen == [True] and not tab.busy
