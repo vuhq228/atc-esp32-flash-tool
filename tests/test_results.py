@@ -68,3 +68,36 @@ def test_export_xlsx(tmp_path):
     assert ws.cell(2, col).value == "OK" and ws.cell(2, col).fill.fgColor.rgb.endswith("D8F3DC")
     assert ws.cell(2, 2).value == 3 and ws.cell(2, [k for k, _ in COLUMNS].index("thoi_gian_s") + 1).value == 23.5
     assert read_rows(tmp_path / "none.csv") == []
+
+
+def test_done_macs_follows_latest_write_or_erase(tmp_path):
+    log = ResultLog(tmp_path, 1_766_000_000)
+    t = [1_766_000_000 + i for i in range(10)]
+
+    def add(i, ok=True, mode=Mode.UPDATE, version="1.0", **extra):
+        res = {"ok": ok, "chip": CHIP, "seconds": 1, **extra}
+        log.append(
+            result_row(
+                station=1,
+                port="C",
+                usb_chip="",
+                mode=mode,
+                result=res,
+                package={"name": "ATC", "version": version},
+                when=t[i],
+            )
+        )
+
+    add(0, version="1.0")
+    add(1, version="2.0")
+    assert done_macs(tmp_path, "ATC 1.0") == set()  # rolled back: write 1.0 again
+    assert done_macs(tmp_path, "ATC 2.0") == {"E4:65:B8:50:F2:9C"}
+    add(2, ok=False, skipped=True, version="2.0")  # skipped: changes nothing
+    assert done_macs(tmp_path, "ATC 2.0") == {"E4:65:B8:50:F2:9C"}
+    add(3, mode=Mode.INFO)  # reading changes nothing
+    assert done_macs(tmp_path, "ATC 2.0") == {"E4:65:B8:50:F2:9C"}
+    add(4, mode=Mode.ERASE)
+    assert done_macs(tmp_path, "ATC 2.0") == set()
+    add(5, version="2.0")
+    add(6, ok=False, version="2.0", error="timed out")
+    assert done_macs(tmp_path, "ATC 2.0") == set()

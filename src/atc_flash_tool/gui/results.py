@@ -144,27 +144,33 @@ def package_label(package: dict | None) -> str:
 
 
 def done_macs(folder: Path, package: str) -> set[str]:
-    """MACs written OK with this package (name and version) in any results file of the folder.
+    """MACs whose board holds this package (name and version) now, from the results files.
 
-    For “Bỏ qua board đã nạp”: a board done with version 1.0 is not skipped when writing 2.0.
+    For “Bỏ qua board đã nạp”. Only the latest row that touched each board's flash
+    counts (write or erase, OK, failed or stopped; skipped rows touch nothing), so a
+    board that was later erased, written with another version, or whose last write
+    failed is written again.
     """
-    macs: set[str] = set()
+    rows: list[dict[str, str]] = []
     for path in sorted(folder.glob("*.csv")):
         try:
-            for row in read_rows(path):
-                if (
-                    row.get("ket_qua") == RESULT_OK
-                    and row.get("mac")
-                    and row.get("che_do") in WRITE_LABELS
-                    and row.get("goi") == package
-                ):
-                    macs.add(row["mac"].upper())
+            rows += read_rows(path)
         except (OSError, csv.Error, UnicodeDecodeError):
             continue
-    return macs
+    latest: dict[str, dict[str, str]] = {}
+    for row in sorted(rows, key=lambda r: r.get("thoi_gian", "")):  # stable: file order within a second
+        mac = (row.get("mac") or "").upper()
+        if mac and row.get("che_do") in TOUCH_LABELS and row.get("ket_qua") != RESULT_SKIPPED:
+            latest[mac] = row
+    return {
+        mac
+        for mac, row in latest.items()
+        if row.get("ket_qua") == RESULT_OK and row.get("che_do") in WRITE_LABELS and row.get("goi") == package
+    }
 
 
 WRITE_LABELS = {MODE_LABEL[Mode.UPDATE], MODE_LABEL[Mode.FLASH]}
+TOUCH_LABELS = WRITE_LABELS | {MODE_LABEL[Mode.ERASE]}
 
 
 def export_xlsx(rows: list[dict[str, str]], path: Path) -> Path:
