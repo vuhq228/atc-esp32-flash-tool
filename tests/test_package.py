@@ -126,7 +126,7 @@ def test_nvs_preload(tmp_path, build_factory):
 def test_bad_nvs_csv(tmp_path, build_factory):
     csv = tmp_path / "nvs.csv"
     csv.write_text("key,type,encoding,value\natc,namespace,,\nthis_key_is_far_too_long,data,u8,1\n")
-    with pytest.raises(PackageError, match="CSV"):
+    with pytest.raises(PackageError, match="dài quá 15"):
         build_package([analyze_build(build_factory())], tmp_path / "out", opts(nvs_csv=csv))
 
 
@@ -179,3 +179,10 @@ def test_cli_package_and_compare(tmp_path, build_factory, capsys):
     text = capsys.readouterr().out
     assert rc == 0, text
     assert "=> Khớp" in text
+
+
+def test_nvs_csv_bad_encoding_reports_csv(tmp_path, build_factory):
+    csv = tmp_path / "nvs.csv"
+    csv.write_text("key,type,encoding,value\natc,namespace,,\nboot,data,u8,notanumber\n")
+    with pytest.raises(PackageError, match="CSV"):
+        build_package([analyze_build(build_factory())], tmp_path / "out", opts(nvs_csv=csv))

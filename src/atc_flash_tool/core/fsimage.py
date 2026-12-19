@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import os
 import subprocess
 import sys
@@ -49,6 +50,7 @@ def build_nvs(csv_path: Path, size: int, output: Path) -> Path:
         raise ImageBuildError("thiếu thư viện esp-idf-nvs-partition-gen") from e
     if size < 0x3000 or size % 0x1000:
         raise ImageBuildError(f"phân vùng NVS 0x{size:X} không hợp lệ (tối thiểu 0x3000, bội số 0x1000)")
+    _check_nvs_csv(csv_path)
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     args = SimpleNamespace(input=[str(csv_path)], output=str(output), size=hex(size), version=2, outdir=os.getcwd())
@@ -57,7 +59,39 @@ def build_nvs(csv_path: Path, size: int, output: Path) -> Path:
     except SystemExit as e:  # the generator reports CSV errors with sys.exit
         raise ImageBuildError(f"file CSV NVS không hợp lệ: {csv_path.name}") from e
     except Exception as e:
-        raise ImageBuildError(f"tạo NVS lỗi: {e}") from e
+        raise ImageBuildError(f"tạo NVS từ CSV {csv_path.name} lỗi: {e}") from e
     if not output.is_file() or output.stat().st_size != size:
         raise ImageBuildError("tạo NVS không ra đúng kích thước phân vùng")
     return output
+
+
+NVS_TYPES = ("namespace", "data", "file")
+NVS_KEY_MAX = 15
+
+
+def _check_nvs_csv(csv_path: Path) -> None:
+    """Catch the common CSV mistakes up front with a clear message.
+
+    The generator's own error path deletes the output while it is still open,
+    which fails on Windows and hides the real cause.
+    """
+    try:
+        text = csv_path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise ImageBuildError(f"không đọc được file CSV NVS: {e}") from e
+    rows = csv.DictReader(line for line in text.splitlines() if line.strip() and not line.startswith("#"))
+    if rows.fieldnames is None or [f.strip() for f in rows.fieldnames[:4]] != ["key", "type", "encoding", "value"]:
+        raise ImageBuildError("file CSV NVS phải có dòng tiêu đề: key,type,encoding,value")
+    first = True
+    for n, row in enumerate(rows, start=2):
+        key = (row.get("key") or "").strip()
+        kind = (row.get("type") or "").strip()
+        if not key:
+            raise ImageBuildError(f"file CSV NVS dòng {n}: thiếu key")
+        if len(key) > NVS_KEY_MAX:
+            raise ImageBuildError(f"file CSV NVS dòng {n}: key '{key}' dài quá {NVS_KEY_MAX} ký tự")
+        if kind not in NVS_TYPES:
+            raise ImageBuildError(f"file CSV NVS dòng {n}: type '{kind}' phải là namespace, data hoặc file")
+        if first and kind != "namespace":
+            raise ImageBuildError("file CSV NVS: dòng dữ liệu đầu tiên phải là một namespace")
+        first = False
