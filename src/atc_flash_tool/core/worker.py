@@ -233,7 +233,7 @@ def _run(job: Job, device_factory: Callable[[], Device], emit: Emit, result: Job
             elif job.mode is Mode.READ:
                 dev = _read_full(job, dev, info, emit, result, lambda b: _connect(job, device_factory, emit, b))
 
-            if job.reset_after and job.mode is not Mode.READ:
+            if job.reset_after:
                 emit({"event": "stage", "stage": "reset"})
                 dev.reset()
             return
@@ -318,7 +318,7 @@ def _read_full(
 ) -> Device:
     """Read the whole flash in 64 KB chunks.
 
-    A failed chunk is read again after reconnecting at the next lower baud;
+    A failed chunk is read again after reconnecting at the lowest baud;
     chunks already read are kept. Once the bad chunk is through, the link goes
     back to the starting baud (on CP210x the failures depend on the data, so one
     bad spot should not slow down the rest of the read). After every reconnect
@@ -370,7 +370,8 @@ def _read_full(
             except Exception as e:
                 if attempt == READ_RETRIES:
                     raise
-                baud_idx = min(baud_idx + 1, len(bauds) - 1)
+                # Middle bauds fail on the same data too (seen on CP210x): go straight to the lowest.
+                baud_idx = len(bauds) - 1
                 emit({"event": "retry", "text": f"đọc lỗi ở 0x{off:X} ({e}), đọc lại ở {bauds[baud_idx]} baud"})
                 dev = relink(baud_idx)
         out += chunk

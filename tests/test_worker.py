@@ -208,7 +208,7 @@ def test_info_erase_read(tmp_path):
     result, _ = run(Job(port="COM7", mode=Mode.READ, output=out), dev)
     assert result.ok
     assert out.read_bytes() == bytes(dev.flash)
-    assert dev.calls[-2:] == ["read", "close"]  # no reset after reading
+    assert dev.calls[-3:] == ["read", "reset", "close"]
 
 
 def test_event_logger_progress():
@@ -239,8 +239,8 @@ def test_read_retries_failed_chunk_at_lower_baud(tmp_path):
     result, events = run(Job(port="COM7", mode=Mode.READ, output=out), dev)
     assert result.ok, result.error
     assert out.read_bytes() == bytes(dev.flash)
-    # two failures at 0xB0000 -> 460800 then 115200; once through, back to 921600
-    assert dev.bauds == [921600, 460800, 115200, 921600]
+    # failures at 0xB0000 -> straight to 115200; once through, back to 921600
+    assert dev.bauds == [921600, 115200, 115200, 921600]
     assert result.baud == 921600
     assert sum(1 for e in events if e["event"] == "retry") == 2
     assert [e["percent"] for e in events if e["event"] == "progress"][-1] == 100
