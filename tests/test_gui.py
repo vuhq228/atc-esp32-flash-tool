@@ -1,0 +1,266 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("pytestqt")
+pytest.importorskip("PySide6.QtWidgets")
+
+from PySide6.QtWidgets import QMessageBox
+
+from atc_flash_tool.core.worker import Job, Mode
+from atc_flash_tool.gui import flash_tab as flash_tab_mod
+from atc_flash_tool.gui import runner
+from atc_flash_tool.gui.app import MainWindow
+from atc_flash_tool.gui.ports import PortInfo
+from atc_flash_tool.gui.settings import Settings
+from atc_flash_tool.gui.station import Status
+
+FAKE_WORKER = str(Path(__file__).parent / "fake_worker.py")
+FAKE_MK = [sys.executable, str(Path(__file__).parent / "fake_mklittlefs.py")]
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATC_FLASH_TOOL_HOME", str(tmp_path / "home"))
+
+
+def _worker(qtbot, scenario, timeout_s=30):
+    w = runner.WorkerProcess(Job("COM5", Mode.FLASH), timeout_s, command=[sys.executable, FAKE_WORKER, scenario])
+    events = []
+    w.event.connect(events.append)
+    with qtbot.waitSignal(w.done, timeout=20000) as sig:
+        w.start()
+    return sig.args[0], events
+
+
+def test_worker_process_reads_json_events(qtbot):
+    result, events = _worker(qtbot, "ok")
+    assert result["ok"] and result["seconds"] == 1.5
+    kinds = [e["event"] for e in events]
+    assert kinds[:3] == ["stage", "chip", "stage"] and "result" not in kinds
+    assert {"event": "log", "text": "not json: esptool said something"} in events
+
+
+def test_worker_process_crash_without_result(qtbot):
+    result, _events = _worker(qtbot, "crash")
+    assert not result["ok"] and "Traceback: boom" in result["error"]
+    assert result["port"] == "COM5"
+
+
+def test_worker_process_timeout(qtbot):
+    result, _ = _worker(qtbot, "hang", timeout_s=1)
+    assert not result["ok"] and "quá 1 giây" in result["error"] and result["hint"]
+
+
+def test_worker_command_runs_package_module():
+    cmd = runner.worker_command(Job("COM7", Mode.UPDATE, package=Path("pkg"), bauds=(921600, 115200)))
+    assert cmd[1:4] == ["-m", "atc_flash_tool", "worker"]
+    assert cmd[4:] == ["--port", "COM7", "--mode", "update", "--package", "pkg", "--baud", "921600", "--baud", "115200"]
+
+
+class Ports:
+    def __init__(self, *ports):
+        self.ports = list(ports)
+
+    def __call__(self):
+        return list(self.ports)
+
+
+def _p(dev, loc, vid=0x10C4, pid=0xEA60):
+    return PortInfo(dev, vid, pid, None, loc, "CP2102 USB to UART")
+
+
+def _window(qtbot, ports, settings=None):
+    win = MainWindow(settings or Settings(), port_lister=ports)
+    qtbot.addWidget(win, before_close_func=lambda w: (w.package_tab.wait_idle(), w.flash_tab.stop_scanning()))
+    win.flash_tab.stop_scanning()  # tests call scan() themselves
+    return win
+
+
+def test_ports_become_stations_by_usb_position(qtbot):
+    ports = Ports(_p("COM7", "1-1"), _p("COM44", "1-2"), _p("COM3", "1-3", vid=0x8087, pid=0x0001))
+    win = _window(qtbot, ports)
+    tab = win.flash_tab
+    assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (2, "COM44")]
+    assert not any(s.checked for s in tab.model.stations)  # never ticked on their own
+    # native USB chip: same hub socket, new COM number -> same station
+    ports.ports[1] = _p("COM45", "1-2", 0x303A, 0x1001)
+    tab.scan()
+    assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (2, "COM45")]
+    # unplugged idle board: row disappears; plugged into a new socket: next number
+    ports.ports = [_p("COM7", "1-1"), _p("COM9", "1-4")]
+    tab.scan()
+    assert [(s.number, s.port.device) for s in tab.model.stations] == [(1, "COM7"), (3, "COM9")]
+    assert win.settings.stations == {"loc:1-1": 1, "loc:1-2": 2, "loc:1-4": 3}
+    assert "2 cổng" in win.status.text()
+
+
+def _use_fake_worker(monkeypatch, scenario_for):
+    def fake_command(job):
+        return [sys.executable, FAKE_WORKER, scenario_for(job.port), job.port]
+
+    monkeypatch.setattr(runner, "worker_command", fake_command)
+
+
+def test_run_checked_stations_in_parallel_with_limit(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "fail" if port == "COM8" else "ok")
+    ports = Ports(_p("COM7", "1-1"), _p("COM8", "1-2"), _p("COM9", "1-3"))
+    settings = Settings(max_parallel=2)
+    win = _window(qtbot, ports, settings)
+    tab = win.flash_tab
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    tab._check_all(True)
+    tab.start_checked()
+    states = [s.state.status for s in tab.model.stations]
+    assert states.count(Status.RUNNING) == 2 and states.count(Status.QUEUED) == 1
+    qtbot.waitUntil(lambda: not tab.busy, timeout=30000)
+    s7, s8, s9 = tab.model.stations
+    assert s7.state.status is Status.OK and s9.state.status is Status.OK
+    assert s7.state.mac == "C4:9E:7E:38:52:C0" and s7.state.flash_text == "16MB + PSRAM"
+    assert s8.state.status is Status.ERROR and s8.state.hint == "giữ nút BOOT"
+    assert (tab.session_ok, tab.session_err) == (2, 1)
+    assert "2 OK, 1 lỗi" in win.status.text()
+
+
+def test_unplugged_board_keeps_its_result_row(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    ports = Ports(_p("COM7", "1-1"))
+    win = _window(qtbot, ports)
+    tab = win.flash_tab
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    tab._check_all(True)
+    tab.start_checked()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=30000)
+    ports.ports = []
+    tab.scan()
+    (s,) = tab.model.stations
+    assert not s.connected and not s.checked and s.state.status is Status.OK
+    tab.remove_unplugged()
+    assert tab.model.stations == []
+
+
+def test_stop_cancels_running_job(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "hang")
+    win = _window(qtbot, Ports(_p("COM7", "1-1")))
+    tab = win.flash_tab
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    tab._check_all(True)
+    tab.start_checked()
+    (s,) = tab.model.stations
+    qtbot.waitUntil(lambda: s.state.stage == "erase", timeout=20000)
+    tab.stop_all()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=20000)
+    assert s.state.status is Status.CANCELLED
+
+
+def test_flash_needs_package_and_confirmation(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    win = _window(qtbot, Ports(_p("COM7", "1-1")))
+    tab = win.flash_tab
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.FLASH)).setChecked(True)
+    tab._check_all(True)
+    tab.start_checked()
+    assert warned and "cần gói firmware" in warned[0]
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.ERASE)).setChecked(True)
+    tab.start_checked()  # operator answers No
+    assert tab.model.stations[0].state.status is Status.IDLE
+
+
+def test_package_tab_creates_package_and_hands_it_to_flash_tab(qtbot, tmp_path):
+    from .conftest import make_build
+
+    make_build(
+        tmp_path / "src",
+        board="esp32s3",
+        chip="esp32s3",
+        flash_size="16MB",
+        table="partitions_default_8MB.bin",
+        build_options=False,
+        data_dir=True,
+    )
+    sketch = tmp_path / "src" / "ATC_HASS_FW"
+    win = _window(qtbot, Ports())
+    tab = win.package_tab
+    tab.mklittlefs = FAKE_MK
+    tab.load_sketch(sketch)
+    assert tab.table.rowCount() == 1 and tab.table.item(0, 2).text() == "ESP32-S3"
+    tab.version_edit.setText("2.1.4")
+    tab.psram_combo.setCurrentIndex(2)  # required
+    tab.out_edit.setText(str(tmp_path / "out"))
+    with qtbot.waitSignal(tab.package_created, timeout=30000) as sig:
+        tab.create_package()
+    root = sig.args[0]
+    tab.wait_idle()
+    assert (root / "manifest.json").is_file()
+    tab.btn_use.click()
+    assert win.flash_tab.manifest is not None and win.flash_tab.manifest["version"] == "2.1.4"
+    assert "cần PSRAM" in win.flash_tab.pkg_info.text()
+    assert win.tabs.currentWidget() is win.flash_tab
+    assert win.settings.package_presets[str(sketch)]["psram"] == "required"
+
+
+def test_package_tab_reports_errors(qtbot, tmp_path):
+    from .conftest import make_build
+
+    make_build(
+        tmp_path / "src",
+        board="esp32s3",
+        chip="esp32s3",
+        flash_size="16MB",
+        table="partitions_default_8MB.bin",
+        build_options=False,
+    )
+    win = _window(qtbot, Ports())
+    tab = win.package_tab
+    tab.load_sketch(tmp_path / "src" / "ATC_HASS_FW")
+    tab.version_edit.setText("1.0")
+    tab.out_edit.setText(str(tmp_path / "out"))
+    tab.create_package()  # PSRAM left on "Theo build" but the build does not say
+    qtbot.waitUntil(lambda: tab.btn_create.isEnabled(), timeout=30000)
+    tab.wait_idle()
+    assert "Không tạo được gói" in tab.result_label.text() and "PSRAM" in tab.result_label.text()
+    assert not tab.btn_use.isEnabled()
+
+
+def test_update_asks_confirmation_listing_ports(qtbot, monkeypatch, tmp_path):
+    from atc_flash_tool.core.build import analyze_build
+    from atc_flash_tool.core.package import PackageOptions, build_package
+
+    from .conftest import make_build
+
+    d = make_build(tmp_path / "src", build_options=False)
+    pkg = build_package([analyze_build(d)], tmp_path / "pkg", PackageOptions(version="1.0", psram="none"))
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    asked = []
+
+    def answer(*a, **k):
+        asked.append(a[2])
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    win = _window(qtbot, Ports(_p("COM7", "1-1"), _p("COM30", "1-7", 0x1A86, 0x55D3)))
+    tab = win.flash_tab
+    assert tab.set_package(pkg.root)
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.UPDATE)).setChecked(True)
+    tab.model.stations[0].checked = True
+    tab.start_checked()
+    assert len(asked) == 1 and "Trạm 1: COM7 (CP210x)" in asked[0] and "COM30" not in asked[0]
+    assert "ATC_HASS_FW 1.0" in asked[0]
+    assert tab.model.stations[0].state.status is Status.IDLE
+
+
+def test_background_scanner_reports_ports(qtbot):
+    from atc_flash_tool.gui.flash_tab import PortScanner
+
+    scanner = PortScanner(Ports(_p("COM7", "1-1")), interval_ms=100)
+    with qtbot.waitSignal(scanner.ports_found, timeout=5000) as sig:
+        scanner.start()
+    scanner.requestInterruption()
+    assert scanner.wait(2000)
+    assert [p.device for p in sig.args[0]] == ["COM7"]
