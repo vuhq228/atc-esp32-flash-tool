@@ -374,6 +374,7 @@ class ConsoleTab(QWidget):
         ll.addWidget(self.list_title)
         self.port_list = QListWidget()
         self.port_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.port_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         ll.addWidget(self.port_list, 1)
         hint = QLabel("Tích để mở console cho cổng. 🔒 = cổng đang nạp flash.")
         hint.setStyleSheet("color: #777; font-size: 11px;")
