@@ -2,9 +2,27 @@
 
 Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ bản build Arduino IDE và **nạp hàng loạt** xuống nhiều board song song, dùng cho dây chuyền sản xuất.
 
-> **Trạng thái:** đang phát triển. Đã xong giai đoạn 1 (phân tích bản build), giai đoạn 2 (tạo gói firmware, so với bản dump) giai đoạn 3 (worker nạp một cổng COM) và giai đoạn 4 (Flash giữ NVS), chưa có giao diện. Xem bản thiết kế và kế hoạch tại [docs/design.md](docs/design.md).
+![Tab Nạp hàng loạt](docs/images/tab-nap-hang-loat.png)
 
-## Tính năng dự kiến
+## Tiến độ
+
+Đã làm xong 7 giai đoạn của [kế hoạch](docs/design.md#kế-hoạch-triển-khai-và-rủi-ro); công cụ chạy được từ mã nguồn và dưới dạng bản exe cho Windows. Phần thử trên dây chuyền thật (20 board, hub có nguồn) chưa có kết quả ghi trong repo.
+
+| Giai đoạn | Nội dung | Trạng thái | PR |
+|---|---|---|---|
+| 1 | Lõi phân tích bản build Arduino | Xong | #1 |
+| 2 | Tạo gói firmware, so với bản đọc flash | Xong | #2 |
+| 3 | Worker nạp một cổng COM | Xong | #3 |
+| 4 | Flash giữ NVS | Xong | #4 |
+| 5 | Giao diện 2 tab, quét cổng COM | Xong | #5 |
+| 6 | Chạy song song, CSV/Excel, tự chạy khi cắm, khóa cấu hình | Xong | #6, #7 |
+| Bổ sung | Dọn cổng COM ẩn, cố định số COM, dọn danh sách cổng Add Printer | Xong | #8, #9 |
+| Bổ sung | Thanh menu File, Settings, Help | Xong | #10 |
+| 7 | Đóng gói exe bằng PyInstaller, hướng dẫn cài driver | Xong | #11 |
+
+Hướng dẫn sử dụng có ảnh: [tiếng Việt](docs/HUONG_DAN.md) · [English](docs/USER_GUIDE.md). Bản thiết kế: [docs/design.md](docs/design.md). Cài driver và chuẩn bị máy nạp: [docs/cai-driver.md](docs/cai-driver.md).
+
+## Tính năng
 
 Ứng dụng có 2 tab trong cùng một cửa sổ.
 
@@ -24,7 +42,7 @@ Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ b�
 - Tự chọn đúng firmware theo dòng chip đọc được (ESP32, ESP32-S3, ESP32-C3...), từ chối khi chip không tương thích với bản build.
 - Ghi kết quả từng chip (chip, MAC, flash, kết quả, thời gian) vào CSV và xuất Excel.
 
-## Công nghệ dự kiến
+## Công nghệ
 
 - Python 3.11+
 - [esptool](https://github.com/espressif/esptool) 5.7 (khóa cứng phiên bản), dùng qua API Python
@@ -70,6 +88,8 @@ pytest
 ```
 
 ### Giao diện
+
+Ảnh chụp từng tab và menu nằm trong [hướng dẫn sử dụng](docs/HUONG_DAN.md).
 
 - **Tab Đóng gói:** chọn thư mục sketch (đã chạy Sketch > Export Compiled Binary). Bảng liệt kê mọi bản build với chip, flash, PSRAM, bảng phân vùng và kết quả kiểm tra; bấm một dòng để xem chi tiết và cảnh báo. Bản sao lưu (thư mục build đã đổi tên) không được tích sẵn. Nhập phiên bản firmware, chọn PSRAM, thư mục lưu rồi bấm **Tạo gói**; **Dùng gói này ở tab Nạp** chuyển sang tab Nạp với gói vừa tạo. Lựa chọn tên gói, PSRAM và giữ hệ tệp được nhớ theo từng sketch.
 - **Tab Nạp hàng loạt:** công cụ quét cổng COM mỗi giây và chỉ hiện cổng có VID:PID của chip USB-UART thường gặp trên board ESP32 (CP210x, CH340, CH9102, CH343, FTDI, USB gốc của ESP). Mỗi vị trí cắm USB được gán một số trạm cố định, lưu giữa các lần mở, nên “Trạm 3” luôn là cùng một cổng trên hub kể cả khi số COM đổi. Chọn gói, chọn chế độ, tích các trạm rồi bấm **Bắt đầu**; mỗi trạm chạy một worker riêng, tối đa số board cùng lúc theo Cài đặt (mặc định 20). Gói có nhiều dòng chip thì mỗi trạm tự lấy phần đúng với chip đọc được. Erase và Flash, Chỉ Erase hỏi xác nhận trước vì xóa NVS. Bấm vào một dòng để xem nhật ký; chuột phải để chạy lại một trạm, đọc full flash ra file, dừng trạm hoặc sao chép MAC.
