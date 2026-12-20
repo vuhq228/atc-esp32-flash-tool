@@ -19,6 +19,7 @@ Công cụ Windows có giao diện để **đóng gói firmware** ESP32 từ b�
 | Bổ sung | Dọn cổng COM ẩn, cố định số COM, dọn danh sách cổng Add Printer | Xong | #8, #9 |
 | Bổ sung | Thanh menu File, Settings, Help | Xong | #10 |
 | 7 | Đóng gói exe bằng PyInstaller, hướng dẫn cài driver | Xong | #11 |
+| Bổ sung | Tab Console: đọc serial nhiều cổng, gửi lệnh, Reset board, log mỗi cổng ra file (đã thử trên board thật COM7, COM5) | Xong | #13, #14, #15, #16 |
 
 Hướng dẫn sử dụng có ảnh: [tiếng Việt](docs/HUONG_DAN.md) · [English](docs/USER_GUIDE.md). Bản thiết kế: [docs/design.md](docs/design.md). Cài driver và chuẩn bị máy nạp: [docs/cai-driver.md](docs/cai-driver.md).
 
