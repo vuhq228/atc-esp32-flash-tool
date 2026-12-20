@@ -31,8 +31,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.chips import format_size
+from ..core.mac_resolver import normalize_mac
 from ..core.package import PackageError, load_manifest, verify_package
 from ..core.worker import MODE_LABEL, Job, Mode
+from .port_arbiter import FLASH, PortArbiter
 from .ports import PortInfo, StationRegistry, filter_ports, list_ports, usb_chip_name
 from .results import ResultLog, done_macs, export_xlsx, package_label, result_row, write_rows
 from .runner import WorkerProcess, output_path
@@ -237,9 +239,16 @@ class PortScanner(QThread):
 class FlashTab(QWidget):
     counts_changed = Signal(str)
 
-    def __init__(self, settings: Settings, port_lister: Callable[[], list[PortInfo]] = list_ports, parent=None):
+    def __init__(
+        self,
+        settings: Settings,
+        port_lister: Callable[[], list[PortInfo]] = list_ports,
+        parent=None,
+        arbiter: PortArbiter | None = None,
+    ):
         super().__init__(parent)
         self.settings = settings
+        self.arbiter = arbiter or PortArbiter(self)
         self.port_lister = port_lister
         self.registry = StationRegistry(settings.stations)
         self.manifest: dict | None = None
@@ -592,6 +601,10 @@ class FlashTab(QWidget):
             job = s.pending
             assert job is not None
             job.port = s.port.device  # the COM number may have changed while queued
+            if refused := self.arbiter.acquire_flash(s.key):
+                s.state.start(f"{MODE_LABEL[job.mode]} trên {job.port} (Trạm {s.number})")
+                self._finish_station(s, {"ok": False, "error": refused})
+                continue
             w = WorkerProcess(job, self.settings.job_timeout_s, self)
             s.worker = w
             s.state.start(f"{MODE_LABEL[job.mode]} trên {job.port} (Trạm {s.number})")
@@ -619,6 +632,11 @@ class FlashTab(QWidget):
             self._show_log()
 
     def _on_done(self, s: Station, res: dict) -> None:
+        self._finish_station(s, res)
+        self._pump()
+
+    def _finish_station(self, s: Station, res: dict) -> None:
+        self.arbiter.release(s.key, FLASH)
         if not res.get("chip") and s.state.chip:
             # stopped, timed out or crashed: the result has no chip, but this run read it
             # (start() clears it); the CSV row needs the MAC so “Bỏ qua” knows the board was touched
@@ -634,6 +652,8 @@ class FlashTab(QWidget):
                 self.session_skipped += 1
             else:
                 self.session_err += 1
+        if mac := normalize_mac(s.state.mac):
+            self.settings.macs[s.key] = mac  # lets the Console name its log file before the board prints a MAC
         mode = s.pending.mode if s.pending else self.mode
         self._record(
             result_row(
@@ -650,7 +670,6 @@ class FlashTab(QWidget):
             self.model.refresh(s)
         if s is self._current_station():
             self._show_log()
-        self._pump()
 
     def _record(self, row: dict[str, str]) -> None:
         self._rows.append(row)

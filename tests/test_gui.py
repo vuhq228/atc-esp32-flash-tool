@@ -613,3 +613,61 @@ def test_com_tab_only_reports_busy_while_writing(qtbot, monkeypatch):
     qtbot.waitUntil(lambda: bool(seen) and tab.btn_clean.isEnabled(), timeout=5000)
     tab.wait_idle()
     assert seen == [True] and not tab.busy
+
+
+def test_flash_refused_when_console_keeps_the_port(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    win = _window(qtbot, Ports(_p("COM7", "1-1"), _p("COM8", "1-2")))
+    tab = win.flash_tab
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    assert win.arbiter.acquire_console("loc:1-1") is None
+    asked = []
+    win.arbiter.console_closer = lambda key: asked.append(key) or False  # operator answers “Từ chối”
+    tab._check_all(True)
+    tab.start_checked()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=30000)
+    s7, s8 = tab.model.stations
+    assert asked == ["loc:1-1"]
+    assert s7.state.status is Status.ERROR and "console" in s7.state.message
+    assert s8.state.status is Status.OK  # the other board is not held up
+    assert win.arbiter.owner("loc:1-1") == "console"  # the console keeps its port
+    assert (tab.session_ok, tab.session_err) == (1, 1)
+    assert any("console" in v for row in tab._rows for v in row.values())  # the CSV row says why
+
+
+def test_flash_closes_console_when_operator_agrees_and_frees_port_after(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    win = _window(qtbot, Ports(_p("COM7", "1-1")))
+    tab = win.flash_tab
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    win.arbiter.acquire_console("loc:1-1")
+
+    def closer(key):
+        win.arbiter.release(key, "console")
+        return True
+
+    win.arbiter.console_closer = closer
+    tab._check_all(True)
+    tab.start_checked()
+    assert win.arbiter.owner("loc:1-1") == "flash"
+    qtbot.waitUntil(lambda: not tab.busy, timeout=30000)
+    assert tab.model.stations[0].state.status is Status.OK
+    assert win.arbiter.owner("loc:1-1") is None  # released; the console is not reopened by itself
+
+
+def test_successful_run_remembers_mac_for_console_log_names(qtbot, monkeypatch):
+    _use_fake_worker(monkeypatch, lambda port: "ok")
+    win = _window(qtbot, Ports(_p("COM7", "1-1")))
+    tab = win.flash_tab
+    tab.mode_group.button(flash_tab_mod.MODE_ORDER.index(Mode.INFO)).setChecked(True)
+    tab._check_all(True)
+    tab.start_checked()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=30000)
+    assert win.settings.macs == {"loc:1-1": "C49E7E3852C0"}
+
+
+def test_com_cleanup_refused_while_console_is_open(qtbot):
+    win = _window(qtbot, Ports())
+    assert win._com_change_refused() is None
+    win.arbiter.acquire_console("loc:1-1")
+    assert "console" in win._com_change_refused()
