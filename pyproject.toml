@@ -30,6 +30,9 @@ atc-flash-tool-gui = "atc_flash_tool.gui.app:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+atc_flash_tool = ["assets/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

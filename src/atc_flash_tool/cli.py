@@ -431,11 +431,19 @@ def cmd_selftest(args: argparse.Namespace) -> int:
         MainWindow().close()
         app.quit()
 
+    def logo_files() -> None:
+        from .gui.branding import asset
+
+        for name in ("logo.png", "emblem.png", "app.ico"):
+            if not asset(name).is_file():
+                raise FileNotFoundError(asset(name))
+
     check("esptool và stub nạp (esp32, esp32s3, esp32c3)", esptool_stubs)
     check("esp-idf-nvs-partition-gen", nvs)
     check("pyserial quét cổng", serial_ports)
     check("openpyxl", excel)
     if args.gui:
+        check("logo và icon", logo_files)
         check("Qt (cửa sổ chính, nền offscreen)", qt)
     print("Tất cả đạt" if not problems else f"{len(problems)} mục lỗi")
     return 1 if problems else 0

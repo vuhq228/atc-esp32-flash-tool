@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from .branding import app_icon, emblem_pixmap, logo_pixmap, set_windows_app_id
 from .com_tab import ComPortsTab
 from .console_tab import BAUDS, ConsoleTab
 from .flash_tab import FlashTab
@@ -162,6 +163,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings or Settings.load()
         self.setWindowTitle(f"{APP_NAME} {__version__}")
+        self.setWindowIcon(app_icon())
         self.resize(1200, 760)
         self.tabs = QTabWidget()
         self.package_tab = PackageTab(self.settings)
@@ -188,6 +190,10 @@ class MainWindow(QMainWindow):
         self.btn_lock = QPushButton()
         self.btn_lock.clicked.connect(self.toggle_lock)
         row.addWidget(self.btn_lock)
+        self.logo = QLabel()
+        self.logo.setPixmap(emblem_pixmap(28))
+        self.logo.setToolTip("ATC Energy - Giải pháp năng lượng mặt trời")
+        row.addWidget(self.logo)
         self.tabs.setCornerWidget(corner)
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
@@ -313,13 +319,17 @@ class MainWindow(QMainWindow):
             esptool = metadata.version("esptool")
         except metadata.PackageNotFoundError:
             esptool = "?"
-        QMessageBox.about(
-            self,
-            f"Giới thiệu {APP_NAME}",
-            f"<b>{APP_NAME}</b> {__version__}<br>Đóng gói firmware ESP32 và nạp hàng loạt.<br><br>"
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Giới thiệu {APP_NAME}")
+        box.setIconPixmap(logo_pixmap(200))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            f"<b>{APP_NAME}</b> {__version__}<br>Đóng gói firmware ESP32 và nạp hàng loạt.<br>"
+            "ATC Energy - Giải pháp năng lượng mặt trời.<br><br>"
             f"esptool {esptool}<br>Giấy phép GPL-2.0-or-later.<br>"
-            "<a href='https://github.com/vuhq228/atc-esp32-flash-tool'>github.com/vuhq228/atc-esp32-flash-tool</a>",
+            "<a href='https://github.com/vuhq228/atc-esp32-flash-tool'>github.com/vuhq228/atc-esp32-flash-tool</a>"
         )
+        box.exec()
 
     # ------------------------------------------------------------ lock
 
@@ -429,7 +439,9 @@ class MainWindow(QMainWindow):
 
 def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
+    set_windows_app_id()
     app.setApplicationName(APP_NAME)
+    app.setWindowIcon(app_icon())
     app_dir().mkdir(parents=True, exist_ok=True)
     win = MainWindow()
     win.show()
