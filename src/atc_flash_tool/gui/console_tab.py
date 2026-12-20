@@ -47,9 +47,9 @@ _WARN = re.compile(r"(^W \(|\[W\]|\bWARN)", re.IGNORECASE)
 
 def line_color(text: str) -> str | None:
     if _ERR.search(text):
-        return "#c42b1c"
+        return "#ff6b6b"
     if _WARN.search(text):
-        return "#b7791f"
+        return "#e5c07b"
     return None
 
 
@@ -111,7 +111,10 @@ class ConsolePane(QWidget):
         self.view.setReadOnly(True)
         self.view.setMaximumBlockCount(max_lines)
         self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.view.setStyleSheet("font-family: Consolas, 'Courier New', monospace;")
+        self.view.setStyleSheet(
+            "QPlainTextEdit { background-color: #0c0c0c; color: #d4d4d4; "
+            "selection-background-color: #264f78; font-family: Consolas, 'Courier New', monospace; }"
+        )
         lay.addWidget(self.view, 1)
 
     def set_file(self, name: str, mac_known: bool) -> None:
@@ -133,7 +136,7 @@ class ConsolePane(QWidget):
         prefix = ""
         if self.chk_ts.isChecked():
             t = datetime.fromtimestamp(ts)
-            prefix = f"<span style='color:#9a9a9a'>[{t:%H:%M:%S}.{t.microsecond // 1000:03d}]</span> "
+            prefix = f"<span style='color:#7f7f7f'>[{t:%H:%M:%S}.{t.microsecond // 1000:03d}]</span> "
         color = line_color(text)
         body = html.escape(text) or "&nbsp;"
         if color:

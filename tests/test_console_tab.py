@@ -265,3 +265,14 @@ def test_closing_a_port_frees_it_for_flashing(qtbot):
     tab.rows["loc:1-1"][1].check.setChecked(False)
     assert boards.ports["COM7"].closed and arbiter.owner("loc:1-1") is None
     assert arbiter.acquire_flash("loc:1-1") is None
+
+
+def test_console_box_is_dark_with_readable_error_colors(qtbot):
+    from atc_flash_tool.gui.console_tab import line_color
+
+    tab, _, _ = _tab(qtbot, _p("COM7", "1-1"))
+    tab.open_port("loc:1-1")
+    css = tab.consoles["loc:1-1"].pane.view.styleSheet()
+    assert "background-color: #0c0c0c" in css and "color: #d4d4d4" in css
+    assert line_color("E (1) wifi: failed") == "#ff6b6b" and line_color("W (2) low heap") == "#e5c07b"
+    assert line_color("all fine") is None
