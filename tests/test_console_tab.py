@@ -276,3 +276,25 @@ def test_console_box_is_dark_with_readable_error_colors(qtbot):
     assert "background-color: #0c0c0c" in css and "color: #d4d4d4" in css
     assert line_color("E (1) wifi: failed") == "#ff6b6b" and line_color("W (2) low heap") == "#e5c07b"
     assert line_color("all fine") is None
+
+
+def test_settings_dialog_edits_console_options(qtbot):
+    from atc_flash_tool.gui.app import SettingsDialog
+
+    s = Settings()
+    dlg = SettingsDialog(s)
+    qtbot.addWidget(dlg)
+    assert dlg.console_baud.currentData() == 115200 and dlg.console_lines.value() == 5000
+    assert not dlg.console_invert.isChecked()
+    dlg.console_baud.setCurrentIndex(dlg.console_baud.findData(921600))
+    dlg.console_lines.setValue(20000)
+    dlg.console_invert.setChecked(True)
+    dlg.accept()
+    assert (s.console_baud, s.console_max_lines, s.console_reset_invert) == (921600, 20000, True)
+    # the new values are what the Console tab uses
+    tab, boards, _ = _tab(qtbot, _p("COM7", "1-1"), settings=s)
+    tab.open_port("loc:1-1")
+    c = tab.consoles["loc:1-1"]
+    assert c.session.baud == 921600 and c.pane.lines.maxlen == 20000
+    c.reset()
+    assert boards.ports["COM7"].dtr is True  # inverted: idle level is high

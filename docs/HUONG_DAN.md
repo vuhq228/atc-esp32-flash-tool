@@ -4,7 +4,7 @@ English version: [USER_GUIDE.md](USER_GUIDE.md)
 
 Công cụ làm hai việc: **đóng gói firmware** ESP32 từ bản build của Arduino IDE, và **nạp hàng loạt** gói đó xuống nhiều board cùng lúc. Ảnh trong tài liệu chụp từ bản 0.1.0.dev0 trên Windows 11.
 
-Mục lục: [Cài đặt](#1-cài-đặt-và-mở-ứng-dụng) · [Đóng gói](#2-tab-đóng-gói) · [Nạp hàng loạt](#3-tab-nạp-hàng-loạt) · [Dọn COM](#4-tab-dọn-com) · [Menu](#5-thanh-menu) · [Cài đặt](#6-cài-đặt) · [Khóa cấu hình](#7-khóa-cấu-hình) · [Kết quả](#8-kết-quả-csv-và-excel) · [Dòng lệnh](#9-dòng-lệnh) · [Lỗi thường gặp](#10-lỗi-thường-gặp)
+Mục lục: [Cài đặt](#1-cài-đặt-và-mở-ứng-dụng) · [Đóng gói](#2-tab-đóng-gói) · [Nạp hàng loạt](#3-tab-nạp-hàng-loạt) · [Dọn COM](#4-tab-dọn-com) · [Console](#5-tab-console) · [Menu](#6-thanh-menu) · [Cài đặt](#7-cài-đặt) · [Khóa cấu hình](#8-khóa-cấu-hình) · [Kết quả](#9-kết-quả-csv-và-excel) · [Dòng lệnh](#10-dòng-lệnh) · [Lỗi thường gặp](#11-lỗi-thường-gặp)
 
 ## 1. Cài đặt và mở ứng dụng
 
@@ -23,7 +23,7 @@ atc-flash-tool
 
 Máy nạp cần cài driver USB-UART của board (CP210x, CH340, CH343/CH9102...) và dùng hub USB có nguồn riêng: xem [cai-driver.md](cai-driver.md). Máy chỉ đóng gói cần có Arduino IDE đã cài (công cụ tìm `mklittlefs.exe` trong thư mục Arduino15 để tạo LittleFS).
 
-Cửa sổ có 3 tab: **Đóng gói**, **Nạp hàng loạt**, **Dọn COM**, và thanh menu File, Settings, Help.
+Cửa sổ có 4 tab: **Đóng gói**, **Nạp hàng loạt**, **Dọn COM**, **Console**, và thanh menu File, Settings, Help.
 
 ## 2. Tab Đóng gói
 
@@ -95,7 +95,23 @@ Windows cấp **số COM mới** cho mỗi board có chip USB-UART mang số ser
 
 Việc dọn và cố định áp dụng cho cả máy, chạy với quyền Administrator (Windows hỏi một lần), và bị từ chối khi đang nạp hoặc đang bật Tự chạy khi cắm. Trước khi gỡ, danh sách và bảng số COM được lưu trong thư mục con `com` của thư mục kết quả.
 
-## 5. Thanh menu
+## 5. Tab Console
+
+![Tab Console](images/tab-console.png)
+
+Tab Console đọc dữ liệu serial (log in ra của firmware) từ các board đang cắm và gửi lệnh cho chúng.
+
+- **Khung trái** liệt kê cổng có chip USB-UART của board ESP32 (cùng danh sách và cùng ô **Hiện mọi cổng USB** với tab Nạp hàng loạt: tích ở tab nào, tab kia đổi theo). Tích một cổng để mở console; **Mở tất cả** / **Đóng tất cả** mở hoặc đóng cả loạt. Dropdown bên cạnh tên cổng chọn baud cho riêng cổng đó (mặc định 115200, đổi mặc định ở Cài đặt hoặc ô **Baud mặc định**); baud được nhớ theo vị trí cắm USB.
+- **Mỗi cổng đang mở là một tab dọc** (dải giữa), có khung nội dung nền đen riêng: ô tìm/lọc dòng, **Tự cuộn**, **Dấu thời gian**, **Xóa** (chỉ xóa màn hình), **Mở thư mục logs**, **Reset board**. Dòng lỗi (`E (`, `ERROR`...) tô đỏ, cảnh báo tô vàng. Màn hình giữ tối đa 5000 dòng mỗi cổng (đổi ở Cài đặt).
+- **Gửi lệnh:** khu dưới cùng có ô nhập lệnh dùng chung. Tích cổng nhận lệnh (có thể nhiều cổng), chọn ký tự kết thúc dòng (Không, LF, CR, CRLF), bấm **Gửi** hoặc Enter. Lệnh đã gửi hiện trong log dạng `> lệnh`.
+- **Reset board** nhấp chân EN qua RTS và giữ DTR thấp để board khởi động bình thường. Nếu board không reset, bật *Đảo cực RTS/DTR khi Reset board* ở Cài đặt.
+- **Log tự động:** mỗi cổng ghi file riêng `{COM}-logs-{MAC}-{yyyymmdd-hhmmss}.txt` trong thư mục logs (cùng chỗ với file kết quả CSV). Chưa biết MAC thì file tạm mang tên `UNKNOWN` rồi đổi tên khi biết MAC: lấy từ lần nạp gần nhất ở tab Nạp hàng loạt, từ số serial USB của chip USB gốc ESP32, hoặc từ dòng `MAC: ...` mà firmware in ra lúc khởi động. Mỗi lần mở lại cổng là một file mới.
+- **Cổng đang nạp flash bị khóa** (biểu tượng 🔒, không tích mở được) vì Windows chỉ cho một chương trình mở cổng. Nếu tab Nạp hàng loạt cần nạp một cổng mà console đang mở, hộp thoại hỏi **Đóng console để nạp** hoặc **Từ chối** (từ chối thì trạm báo lỗi “Cổng đang được console dùng”). Nạp xong console không tự mở lại, tích lại cổng để mở.
+- Rút board khi đang mở: tab giữ log, báo mất kết nối và tự nối lại khi cắm lại đúng lỗ cắm, kể cả khi số COM đổi.
+- Khi bật **Khóa cấu hình**, vẫn xem được log; gửi lệnh và Reset board bị khóa.
+- Không dùng chung cổng với tab Dọn COM: đóng các cổng trong Console trước khi dọn hoặc cố định cổng COM.
+
+## 6. Thanh menu
 
 Menu chỉ gọi các chức năng đã có ở các tab và theo đúng trạng thái khóa. Không có mục xóa flash hay dọn cổng trực tiếp trong menu.
 
@@ -119,25 +135,25 @@ Hướng dẫn nhanh (`F1`), Mở thư mục cài đặt và nhật ký, Giới 
 
 ![Hộp thoại Hướng dẫn nhanh](images/hop-thoai-huong-dan-nhanh.png)
 
-## 6. Cài đặt
+## 7. Cài đặt
 
 ![Hộp thoại Cài đặt](images/dialog-cai-dat.png)
 
-Settings > Cài đặt gồm: baud thử lần lượt, số board chạy cùng lúc, thời gian hết giờ mỗi board, thư mục lưu kết quả CSV và bản đọc full flash, danh sách chip USB-UART (VID:PID), và đánh số lại các trạm. Board mới dùng chip USB-UART khác thì thêm một dòng `VID:PID tên` vào danh sách.
+Settings > Cài đặt gồm: baud thử lần lượt, số board chạy cùng lúc, thời gian hết giờ mỗi board, thư mục lưu kết quả CSV và bản đọc full flash, ba mục của tab Console (baud mặc định, số dòng giữ trên màn hình, đảo cực RTS/DTR khi Reset board), danh sách chip USB-UART (VID:PID), và đánh số lại các trạm. Board mới dùng chip USB-UART khác thì thêm một dòng `VID:PID tên` vào danh sách.
 
 File cài đặt: `%APPDATA%\ATC ESP32 Flash Tool\settings.json`. Hub thiếu nguồn làm board mất kết nối giữa lúc ghi; nếu gặp, hạ số board chạy cùng lúc.
 
-## 7. Khóa cấu hình
+## 8. Khóa cấu hình
 
 Dành cho dây chuyền có công nhân vận hành. Bấm **Khóa cấu hình** (góc phải trên hoặc menu Settings), đặt mật khẩu. Khi khóa, công nhân chỉ bấm **Bắt đầu**, **Dừng**, **Tự chạy khi cắm**; gói, chế độ, Cài đặt, tab Đóng gói và tab Dọn COM cần mật khẩu. Trạng thái khóa được giữ khi mở lại ứng dụng. Bấm **Mở khóa cấu hình** và nhập mật khẩu để mở.
 
-## 8. Kết quả CSV và Excel
+## 9. Kết quả CSV và Excel
 
 Mỗi board xong (OK, lỗi, bỏ qua, đã dừng) được ghi ngay một dòng vào file CSV của phiên: `Documents\ATC ESP32 Flash Tool\logs\<ngày>_<giờ>.csv`, UTF-8 có BOM để Excel đọc đúng tiếng Việt. Cột gồm thời gian, trạm, cổng, chip USB, chip, tính năng, thạch anh, MAC, flash, PSRAM, bảo mật, chế độ, gói, firmware, SHA-256, kết quả, thời gian xử lý, baud, lỗi và gợi ý. Nếu file đang mở trong Excel, dòng được giữ lại và ghi bù ở lần sau.
 
 **Xuất Excel** (nút hoặc `Ctrl+E`) tạo file `.xlsx` của phiên, có dòng tiêu đề cố định, bộ lọc và tô màu cột Kết quả. **Mở thư mục kết quả** mở thư mục chứa các file này.
 
-## 9. Dòng lệnh
+## 10. Dòng lệnh
 
 Mọi chức năng chính có lệnh tương ứng (bản exe dùng `atc-flash-tool-cli.exe`):
 
@@ -150,7 +166,7 @@ atc-flash-tool com-status
 
 Danh sách đầy đủ có trong [README](../README.md).
 
-## 10. Lỗi thường gặp
+## 11. Lỗi thường gặp
 
 | Hiện tượng | Cách xử lý |
 |---|---|

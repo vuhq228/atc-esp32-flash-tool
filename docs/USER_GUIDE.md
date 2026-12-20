@@ -4,7 +4,7 @@ Tiếng Việt: [HUONG_DAN.md](HUONG_DAN.md)
 
 The tool does two jobs: it **packages firmware** from an Arduino IDE build into a firmware package, and it **flashes** that package to many ESP32 boards at the same time. The screenshots were taken from version 0.1.0.dev0 on Windows 11. The interface text is in Vietnamese; this guide gives the English meaning of each label.
 
-Contents: [Install](#1-install-and-start) · [Package tab](#2-package-tab-dong-goi) · [Bulk flash tab](#3-bulk-flash-tab-nap-hang-loat) · [COM cleanup tab](#4-com-cleanup-tab-don-com) · [Menus](#5-menu-bar) · [Settings](#6-settings) · [Config lock](#7-config-lock) · [Results](#8-results-csv-and-excel) · [Command line](#9-command-line) · [Troubleshooting](#10-troubleshooting)
+Contents: [Install](#1-install-and-start) · [Package tab](#2-package-tab-dong-goi) · [Bulk flash tab](#3-bulk-flash-tab-nap-hang-loat) · [COM cleanup tab](#4-com-cleanup-tab-don-com) · [Console tab](#5-console-tab) · [Menus](#6-menu-bar) · [Settings](#7-settings) · [Config lock](#8-config-lock) · [Results](#9-results-csv-and-excel) · [Command line](#10-command-line) · [Troubleshooting](#11-troubleshooting)
 
 ## 1. Install and start
 
@@ -23,7 +23,7 @@ atc-flash-tool
 
 A flashing PC needs the USB-UART driver for the boards (CP210x, CH340, CH343/CH9102...) and powered USB hubs: see [cai-driver.md](cai-driver.md) (Vietnamese). A packaging PC needs Arduino IDE installed, because the tool looks for `mklittlefs.exe` in the Arduino15 folder to build LittleFS images.
 
-The window has three tabs, **Đóng gói** (Package), **Nạp hàng loạt** (Bulk flash) and **Dọn COM** (COM cleanup), plus the menu bar File, Settings, Help.
+The window has four tabs, **Đóng gói** (Package), **Nạp hàng loạt** (Bulk flash), **Dọn COM** (COM cleanup) and **Console**, plus the menu bar File, Settings, Help.
 
 ## 2. Package tab (Đóng gói)
 
@@ -95,7 +95,23 @@ Windows gives a **new COM number** to every board whose USB-UART chip has its ow
 
 Cleaning and pinning affect the whole PC, run with Administrator rights (Windows asks once), and are refused while flashing or while Auto-run is on. Before removing anything, the port list and COM number table are saved in the `com` sub-folder of the results folder.
 
-## 5. Menu bar
+## 5. Console tab
+
+![Console tab](images/tab-console.png)
+
+The Console tab shows the serial output (the firmware's log) of the plugged-in boards and sends commands to them.
+
+- **Left panel** lists the ports with an ESP32 USB-UART chip (same list and same **Hiện mọi cổng USB** / Show all USB ports box as the Bulk flash tab: tick it on either tab and the other follows). Tick a port to open its console; **Mở tất cả** / **Đóng tất cả** (Open all / Close all) do it for every port. The drop-down next to the port name sets the baud rate of that port (default 115200, change the default in Settings or with **Baud mặc định**); the choice is remembered per USB socket.
+- **Each open port is a vertical tab** (middle strip) with its own black console box: a search/filter field, **Tự cuộn** (auto-scroll), **Dấu thời gian** (timestamps), **Xóa** (clear the screen only), **Mở thư mục logs** (open the logs folder) and **Reset board**. Error lines (`E (`, `ERROR`...) are red, warnings yellow. The screen keeps at most 5000 lines per port (change in Settings).
+- **Sending commands:** the bottom area has one command line shared by all ports. Tick the ports that should receive it (several is fine), choose the line ending (Không = none, LF, CR, CRLF), press **Gửi** (Send) or Enter. Sent commands appear in the log as `> command`.
+- **Reset board** pulses the EN pin through RTS and keeps DTR low so the board boots normally. If a board does not reset, tick *Đảo cực RTS/DTR khi Reset board* (invert RTS/DTR) in Settings.
+- **Automatic log files:** every port writes its own file `{COM}-logs-{MAC}-{yyyymmdd-hhmmss}.txt` in the logs folder (the same place as the result CSV files). When the MAC is not known yet the file is first named `UNKNOWN` and renamed once it is: from the last flash run on the Bulk flash tab, from the USB serial number of an ESP native-USB chip, or from a `MAC: ...` line the firmware prints at boot. Every time a port is opened a new file is started.
+- **A port that is being flashed is locked** (🔒, cannot be ticked) because Windows lets only one program open a port. If the Bulk flash tab needs a port that the console has open, a dialog asks **Đóng console để nạp** (close the console and flash) or **Từ chối** (refuse; the station reports "port in use by console"). After flashing the console does not reopen by itself; tick the port again.
+- Unplugging a board that is open keeps its tab and log, shows that the connection is lost, and reconnects when the board is plugged back into the same socket, even if the COM number changed.
+- With **Khóa cấu hình** (config lock) on, logs can still be read; sending commands and Reset board are locked.
+- Close the ports in the Console before using the Dọn COM tab to clean or pin COM numbers.
+
+## 6. Menu bar
 
 The menus only call functions the tabs already have and follow the lock state. There is no item that erases flash or cleans ports directly from a menu.
 
@@ -119,7 +135,7 @@ Quick guide (`F1`), Open settings and log folder, About.
 
 ![Quick guide dialog](images/hop-thoai-huong-dan-nhanh.png)
 
-## 6. Settings
+## 7. Settings
 
 ![Settings dialog](images/dialog-cai-dat.png)
 
@@ -127,17 +143,17 @@ Settings > Cài đặt contains: the baud rates tried in order, the number of bo
 
 Settings file: `%APPDATA%\ATC ESP32 Flash Tool\settings.json`. An under-powered hub makes boards drop out while writing; if you see that, lower the number of boards at once.
 
-## 7. Config lock
+## 8. Config lock
 
 For production lines run by operators. Click **Khóa cấu hình** (Lock configuration; top right or the Settings menu) and set a password. While locked, operators can only click **Bắt đầu** (Start), **Dừng** (Stop) and **Tự chạy khi cắm** (Auto-run); the package, mode, Settings, the Package tab and the COM cleanup tab need the password. The lock survives restarting the application. Click **Mở khóa cấu hình** (Unlock) and enter the password to unlock.
 
-## 8. Results (CSV and Excel)
+## 9. Results (CSV and Excel)
 
 Each finished board (OK, error, skipped, stopped) is written at once as one row to the session CSV: `Documents\ATC ESP32 Flash Tool\logs\<date>_<time>.csv`, UTF-8 with BOM so Excel reads Vietnamese correctly. Columns: time, station, port, USB chip, chip, features, crystal, MAC, flash, PSRAM, security, mode, package, firmware, SHA-256, result, duration, baud, error and hint. If the file is open in Excel, the row is kept and written later.
 
 **Xuất Excel** (Export Excel; button or `Ctrl+E`) creates the session's `.xlsx` with a frozen header row, filters and a coloured Result column. **Mở thư mục kết quả** (Open results folder) opens the folder holding these files.
 
-## 9. Command line
+## 10. Command line
 
 Every main function has a command (the exe build uses `atc-flash-tool-cli.exe`):
 
@@ -150,7 +166,7 @@ atc-flash-tool com-status
 
 The full list is in the [README](../README.md).
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 | Symptom | What to do |
 |---|---|

@@ -9,6 +9,8 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -28,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from .com_tab import ComPortsTab
-from .console_tab import ConsoleTab
+from .console_tab import BAUDS, ConsoleTab
 from .flash_tab import FlashTab
 from .package_tab import PackageTab
 from .port_arbiter import PortArbiter
@@ -67,6 +69,22 @@ class SettingsDialog(QDialog):
         btn.clicked.connect(lambda: self._choose_dir(self.dump, "Thư mục lưu bản đọc"))
         row.addWidget(btn)
         form.addRow("Lưu bản đọc full flash vào:", row)
+        self.console_baud = QComboBox()
+        for b in BAUDS:
+            self.console_baud.addItem(str(b), b)
+        self.console_baud.setCurrentIndex(max(0, self.console_baud.findData(settings.console_baud)))
+        form.addRow("Console: baud mặc định:", self.console_baud)
+        self.console_lines = QSpinBox()
+        self.console_lines.setRange(500, 100000)
+        self.console_lines.setSingleStep(500)
+        self.console_lines.setSuffix(" dòng")
+        self.console_lines.setValue(settings.console_max_lines)
+        self.console_lines.setToolTip("Số dòng giữ trên màn hình mỗi cổng (cổng mở sau này); file log luôn đủ")
+        form.addRow("Console: dòng giữ trên màn hình:", self.console_lines)
+        self.console_invert = QCheckBox("Đảo cực RTS/DTR khi Reset board")
+        self.console_invert.setToolTip("Chỉ bật nếu Reset board không làm board khởi động lại (mạch tự nạp đấu ngược)")
+        self.console_invert.setChecked(settings.console_reset_invert)
+        form.addRow("", self.console_invert)
         self.usb = QPlainTextEdit("\n".join(f"{k} {v}" for k, v in settings.usb_ids.items()))
         self.usb.setToolTip("Mỗi dòng: VID:PID và tên, ví dụ 10C4:EA60 CP210x")
         form.addRow("Chip USB-UART (VID:PID tên):", self.usb)
@@ -116,6 +134,9 @@ class SettingsDialog(QDialog):
         s.dump_dir = self.dump.text().strip()
         s.log_dir = self.logs.text().strip()
         s.usb_ids = usb
+        s.console_baud = int(self.console_baud.currentData())
+        s.console_max_lines = self.console_lines.value()
+        s.console_reset_invert = self.console_invert.isChecked()
         if self._reset:
             s.stations = {}
         super().accept()

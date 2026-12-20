@@ -346,7 +346,7 @@ class ConsoleTab(QWidget):
         self.btn_open_all.clicked.connect(lambda: self.set_all_open(True))
         self.btn_close_all = QPushButton("Đóng tất cả")
         self.btn_close_all.clicked.connect(lambda: self.set_all_open(False))
-        self.chk_all = QCheckBox("Hiện tất cả cổng USB")
+        self.chk_all = QCheckBox("Hiện mọi cổng USB")
         self.chk_all.setToolTip(
             "Mặc định chỉ hiện cổng có chip USB-UART của board ESP32 (danh sách VID:PID trong Cài đặt).\n"
             "Ô này dùng chung với tab Nạp hàng loạt."
@@ -439,7 +439,7 @@ class ConsoleTab(QWidget):
     # ------------------------------------------------------------ the port list
 
     def set_show_all(self, on: bool) -> None:
-        """Follow the shared “Hiện tất cả cổng USB” setting (changed on the Nạp hàng loạt tab)."""
+        """Follow the shared “Hiện mọi cổng USB” setting (changed on the Nạp hàng loạt tab)."""
         self.chk_all.blockSignals(True)
         self.chk_all.setChecked(on)
         self.chk_all.blockSignals(False)
