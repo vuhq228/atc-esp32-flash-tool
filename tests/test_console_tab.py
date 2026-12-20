@@ -298,3 +298,28 @@ def test_settings_dialog_edits_console_options(qtbot):
     assert c.session.baud == 921600 and c.pane.lines.maxlen == 20000
     c.reset()
     assert boards.ports["COM7"].dtr is True  # inverted: idle level is high
+
+
+def test_esp_idf_colour_codes_are_shown_as_colour_and_kept_out_of_the_log(qtbot):
+    tab, boards, _ = _tab(qtbot, _p("COM5", "1-1"))
+    tab.open_port("loc:1-1")
+    c = tab.consoles["loc:1-1"]
+    boards.ports["COM5"].feed(b"\x1b[0;32mI (12) app: started\x1b[0m\r\n\x1b[0;31mE (13) app: boom\x1b[0m\r\n")
+    qtbot.waitUntil(lambda: "app: boom" in _text(c))
+    text = _text(c)
+    assert "\x1b" not in text and "[0;3" not in text
+    assert "I (12) app: started" in text
+    html = c.pane.view.document().toHtml()
+    assert "#6fd36f" in html and "#ff6b6b" in html  # green info, red error
+    qtbot.waitUntil(lambda: "app: boom" in c.log.path.read_text(encoding="utf-8"))
+    assert "\x1b" not in c.log.path.read_text(encoding="utf-8")
+    c.pane.filter.setText("boom")  # the filter searches what is shown, not the escape codes
+    assert "started" not in c.pane.text() and "boom" in c.pane.text()
+
+
+def test_mac_line_with_colour_codes_is_still_found(qtbot):
+    tab, boards, _ = _tab(qtbot, _p("COM5", "1-1"))
+    tab.open_port("loc:1-1")
+    c = tab.consoles["loc:1-1"]
+    boards.ports["COM5"].feed(b"\x1b[0;32mI (1) wifi: MAC: aa:bb:cc:dd:ee:09\x1b[0m\r\n")
+    qtbot.waitUntil(lambda: "-AABBCCDDEE09-" in c.log.path.name)

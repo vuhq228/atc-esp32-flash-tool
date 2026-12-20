@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core.ansi import segments, strip_ansi
 from ..core.console_log import ConsoleLogFile
 from ..core.mac_resolver import MacResolver
 from ..core.serial_session import SerialSession, open_serial
@@ -128,7 +129,7 @@ class ConsolePane(QWidget):
 
     def _matches(self, text: str) -> bool:
         needle = self.filter.text().lower()
-        return not needle or needle in text.lower()
+        return not needle or needle in strip_ansi(text).lower()
 
     def _format(self, ts: float, text: str) -> str:
         from datetime import datetime
@@ -137,10 +138,17 @@ class ConsolePane(QWidget):
         if self.chk_ts.isChecked():
             t = datetime.fromtimestamp(ts)
             prefix = f"<span style='color:#7f7f7f'>[{t:%H:%M:%S}.{t.microsecond // 1000:03d}]</span> "
-        color = line_color(text)
-        body = html.escape(text) or "&nbsp;"
-        if color:
-            body = f"<span style='color:{color}'>{body}</span>"
+        parts = segments(text)
+        if any(c for _t, c in parts):  # the firmware colours its own log (ESP-IDF): keep its colours
+            body = "".join(
+                f"<span style='color:{c}'>{html.escape(t)}</span>" if c else html.escape(t) for t, c in parts
+            )
+        else:
+            plain = strip_ansi(text)
+            color = line_color(plain)
+            body = html.escape(plain) or "&nbsp;"
+            if color:
+                body = f"<span style='color:{color}'>{body}</span>"
         return f"<span style='white-space:pre'>{prefix}{body}</span>"
 
     def _flush(self) -> None:
@@ -230,9 +238,10 @@ class PortConsole(QObject):
         self.log.write_line(ts, text)
 
     def _on_line(self, ts: float, text: str) -> None:
-        self.pane.add(ts, text)
-        self.log.write_line(ts, text)
-        if (mac := self.resolver.feed(text)) is not None and self.log.set_mac(mac):
+        self.pane.add(ts, text)  # colour codes are kept for the screen only
+        plain = strip_ansi(text)
+        self.log.write_line(ts, plain)
+        if (mac := self.resolver.feed(plain)) is not None and self.log.set_mac(mac):
             self.tab.settings.macs[self.key] = mac
             self._refresh_file_label()
             self._note(f"— Đã biết MAC {mac}, đổi tên file log —")
