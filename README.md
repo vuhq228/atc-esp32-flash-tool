@@ -126,7 +126,7 @@ pyinstaller packaging/atc-flash-tool.spec --noconfirm
 dist\ATC-ESP32-Flash-Tool\atc-flash-tool-cli.exe selftest --gui
 ```
 
-Workflow `build-exe` dựng trên Windows, chạy `selftest` và thử worker từ exe không có cửa sổ, rồi đưa file zip lên mục artifacts. Cài driver USB-UART, hub, số COM và những lưu ý khi chạy bản exe: [docs/cai-driver.md](docs/cai-driver.md).
+Workflow `build-exe` dựng trên Windows, chạy `selftest` và thử worker từ exe không có cửa sổ, rồi đưa file zip lên mục artifacts. Khi đẩy tag `v*` (ví dụ `v0.1.0`), workflow còn tạo GitHub Release và đính file zip vào đó. Cài driver USB-UART, hub, số COM và những lưu ý khi chạy bản exe: [docs/cai-driver.md](docs/cai-driver.md).
 
 ## Giấy phép
 
