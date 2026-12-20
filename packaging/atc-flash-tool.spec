@@ -7,6 +7,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
 ROOT = Path(SPECPATH).parent
+ICON = str(ROOT / "src" / "atc_flash_tool" / "assets" / "app.ico")
 
 datas, binaries, hiddenimports = [], [], []
 for pkg in ("esptool", "esp_idf_nvs_partition_gen"):
@@ -14,6 +15,7 @@ for pkg in ("esptool", "esp_idf_nvs_partition_gen"):
     datas += d
     binaries += b
     hiddenimports += h
+datas += [(str(ROOT / "src" / "atc_flash_tool" / "assets"), "atc_flash_tool/assets")]  # logo and icons
 datas += copy_metadata("esptool")  # the About box reads the esptool version from the package metadata
 hiddenimports += collect_submodules("serial.tools")
 hiddenimports += ["openpyxl.cell._writer"]
@@ -33,7 +35,7 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-gui = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ATC-ESP32-Flash-Tool", console=False)
-cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="atc-flash-tool-cli", console=True)
+gui = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ATC-ESP32-Flash-Tool", console=False, icon=ICON)
+cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="atc-flash-tool-cli", console=True, icon=ICON)
 
 coll = COLLECT(gui, cli, a.binaries, a.datas, name="ATC-ESP32-Flash-Tool")
