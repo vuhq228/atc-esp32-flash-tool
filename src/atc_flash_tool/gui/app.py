@@ -30,6 +30,7 @@ from .. import __version__
 from .com_tab import ComPortsTab
 from .flash_tab import FlashTab
 from .package_tab import PackageTab
+from .port_arbiter import PortArbiter
 from .settings import APP_NAME, Settings, app_dir
 
 
@@ -143,7 +144,8 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.package_tab = PackageTab(self.settings)
         kwargs = {"port_lister": port_lister} if port_lister else {}
-        self.flash_tab = FlashTab(self.settings, **kwargs)
+        self.arbiter = PortArbiter(self)
+        self.flash_tab = FlashTab(self.settings, arbiter=self.arbiter, **kwargs)
         self.tabs.addTab(self.package_tab, "Đóng gói")
         self.tabs.addTab(self.flash_tab, "Nạp hàng loạt")
         self.com_tab = ComPortsTab(self.settings, self._com_change_refused)
@@ -350,6 +352,8 @@ class MainWindow(QMainWindow):
             self.settings.save()
 
     def _com_change_refused(self) -> str | None:
+        if self.arbiter.any_console():
+            return "Đang mở console: đóng các cổng trong tab Console trước khi dọn hoặc cố định cổng COM."
         if self.flash_tab.busy:
             return "Đang nạp board: chờ xong rồi mới dọn hoặc cố định cổng COM."
         if self.flash_tab.auto_run:

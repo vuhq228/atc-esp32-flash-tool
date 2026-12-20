@@ -35,6 +35,7 @@ class Settings:
     job_timeout_s: int = 600
     usb_ids: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_USB_IDS))
     show_all_ports: bool = False
+    macs: dict[str, str] = field(default_factory=dict)  # station key -> MAC last seen there (for Console log names)
     stations: dict[str, int] = field(default_factory=dict)
     last_package: str = ""
     last_sketch: str = ""
