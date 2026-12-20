@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "atc-esp32-flash-tool"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Đóng gói firmware ESP32 từ bản build Arduino và nạp hàng loạt"
 readme = "README.md"
 license = "GPL-2.0-or-later"
