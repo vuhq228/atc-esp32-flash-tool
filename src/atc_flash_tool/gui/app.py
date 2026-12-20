@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from .com_tab import ComPortsTab
+from .console_tab import ConsoleTab
 from .flash_tab import FlashTab
 from .package_tab import PackageTab
 from .port_arbiter import PortArbiter
@@ -150,6 +151,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.flash_tab, "Nạp hàng loạt")
         self.com_tab = ComPortsTab(self.settings, self._com_change_refused)
         self.tabs.addTab(self.com_tab, "Dọn COM")
+        self.console_tab = ConsoleTab(self.settings, self.arbiter, self.flash_tab.registry.station_for)
+        self.tabs.addTab(self.console_tab, "Console")
+        self.flash_tab.scanner.ports_found.connect(self.console_tab.apply_ports)
+        self.flash_tab.chk_all_ports.toggled.connect(self.console_tab.set_show_all)
+        self.console_tab.chk_all.toggled.connect(self.flash_tab.chk_all_ports.setChecked)
+        self.console_tab.counts_changed.connect(self._console_status)
         self.tabs.currentChanged.connect(self._tab_changed)
         self.flash_tab.start_blocker = self._flash_blocker
         self.tabs.setCurrentWidget(self.flash_tab)
@@ -326,12 +333,22 @@ class MainWindow(QMainWindow):
         if locked and self.tabs.currentWidget() is self.com_tab:
             self.tabs.setCurrentWidget(self.flash_tab)
         self.flash_tab._apply_lock_state()
+        self.console_tab.apply_lock()
         self._sync_menus()  # shortcuts follow the lock without waiting for a menu to open
 
     def _flash_blocker(self) -> str | None:
         return "Đang dọn/cố định cổng COM: chờ xong rồi mới nạp." if self.com_tab.busy else None
 
+    def _console_status(self, text: str) -> None:
+        if self.tabs.currentWidget() is self.console_tab:
+            self.status.setText(text)
+
     def _tab_changed(self, _index: int) -> None:
+        if self.tabs.currentWidget() is self.console_tab:
+            self.console_tab.sync_from_flash_tab(self.flash_tab.chk_all_ports.isEnabled())
+            self.console_tab.apply_ports(self.console_tab._all_ports)
+        elif self.tabs.currentWidget() is self.flash_tab:
+            self.flash_tab._update_counts()
         if self.tabs.currentWidget() is self.com_tab:
             self.com_tab.ensure_loaded()
 
@@ -369,6 +386,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.flash_tab.stop_all()
+        self.console_tab.close_all()
         self.package_tab.wait_idle()
         self.com_tab.wait_idle()
         self.flash_tab.stop_scanning()

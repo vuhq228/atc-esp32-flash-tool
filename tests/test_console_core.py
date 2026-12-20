@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
 import time
 
 import pytest
@@ -18,52 +17,7 @@ from atc_flash_tool.core.mac_resolver import (
 )
 from atc_flash_tool.core.serial_session import LineSplitter, SerialSession
 
-
-class FakeSerial:
-    def __init__(self, port="COM9", baud=115200):
-        self.port = port
-        self.baudrate = baud
-        self.dtr = False
-        self.rts = False
-        self.written = b""
-        self.closed = False
-        self.levels: list[tuple[bool, bool]] = []
-        self._rx = bytearray()
-        self._lock = threading.Lock()
-        self.fail_reads = False
-
-    def feed(self, data: bytes) -> None:
-        with self._lock:
-            self._rx += data
-
-    @property
-    def in_waiting(self) -> int:
-        return len(self._rx)
-
-    def read(self, size=1) -> bytes:
-        if self.fail_reads:
-            raise OSError("device disconnected")
-        with self._lock:
-            out, self._rx = bytes(self._rx[:size]), self._rx[size:]
-        if not out:
-            time.sleep(0.01)
-        return out
-
-    def write(self, data: bytes) -> int:
-        self.written += data
-        return len(data)
-
-    def close(self) -> None:
-        self.closed = True
-
-
-def wait_for(cond, timeout=3.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if cond():
-            return True
-        time.sleep(0.01)
-    return cond()
+from .fake_serial import FakeSerial, wait_for
 
 
 class Collector:

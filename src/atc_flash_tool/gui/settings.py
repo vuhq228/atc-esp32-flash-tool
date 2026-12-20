@@ -35,6 +35,10 @@ class Settings:
     job_timeout_s: int = 600
     usb_ids: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_USB_IDS))
     show_all_ports: bool = False
+    console_baud: int = 115200  # Console tab: baud rate for ports opened without a choice of their own
+    console_bauds: dict[str, int] = field(default_factory=dict)  # station key -> baud chosen for that port
+    console_max_lines: int = 5000  # lines kept on screen per port (the log file keeps everything)
+    console_reset_invert: bool = False  # swap RTS/DTR levels for boards whose auto-reset is wired the other way
     macs: dict[str, str] = field(default_factory=dict)  # station key -> MAC last seen there (for Console log names)
     stations: dict[str, int] = field(default_factory=dict)
     last_package: str = ""
