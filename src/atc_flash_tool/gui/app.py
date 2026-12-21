@@ -36,6 +36,7 @@ from .flash_tab import FlashTab
 from .package_tab import PackageTab
 from .port_arbiter import PortArbiter
 from .settings import APP_NAME, Settings, app_dir
+from .theme import apply_theme
 
 
 class SettingsDialog(QDialog):
@@ -440,6 +441,7 @@ class MainWindow(QMainWindow):
 def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(argv if argv is not None else sys.argv)
     set_windows_app_id()
+    apply_theme(app)
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(app_icon())
     app_dir().mkdir(parents=True, exist_ok=True)

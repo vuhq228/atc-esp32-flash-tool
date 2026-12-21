@@ -40,6 +40,7 @@ from .results import ResultLog, done_macs, export_xlsx, package_label, result_ro
 from .runner import WorkerProcess, output_path
 from .settings import Settings
 from .station import MAX_LOG_LINES, StationState, Status
+from .theme import mark_danger
 
 COLUMNS = ["", "Trạm", "Cổng", "Chip USB", "Chip", "MAC", "Flash", "Tiến trình", "Kết quả"]
 COL_CHECK, COL_STATION, COL_PORT, COL_USB, COL_CHIP, COL_MAC, COL_FLASH, COL_PROGRESS, COL_RESULT = range(9)
@@ -321,7 +322,7 @@ class FlashTab(QWidget):
         self.btn_start = QPushButton("Bắt đầu")
         self.btn_start.setStyleSheet("font-weight: bold; padding: 4px 18px;")
         self.btn_start.clicked.connect(self.start_checked)
-        self.btn_stop = QPushButton("Dừng")
+        self.btn_stop = mark_danger(QPushButton("Dừng"))
         self.btn_stop.clicked.connect(self.stop_all)
         self.btn_scan = QPushButton("Quét cổng")
         self.btn_scan.clicked.connect(self.scan)

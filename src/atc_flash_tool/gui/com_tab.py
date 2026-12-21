@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 from ..core import comports, printerports
 from ..core.comports import ComDevice
 from .settings import Settings
+from .theme import mark_danger
 
 
 class Backend:
@@ -125,7 +126,7 @@ class ComPortsTab(QWidget):
         self.hidden_table.horizontalHeader().setStretchLastSection(True)
         v.addWidget(self.hidden_table, 1)
         row = QHBoxLayout()
-        self.btn_clean = QPushButton("Dọn các cổng đã tích...")
+        self.btn_clean = mark_danger(QPushButton("Dọn các cổng đã tích..."))
         self.btn_clean.clicked.connect(self.clean)
         row.addWidget(self.btn_clean)
         row.addStretch(1)
@@ -163,7 +164,7 @@ class ComPortsTab(QWidget):
         v = QHBoxLayout(box)
         self.printer_label = _wrapped("Đang đọc...")
         v.addWidget(self.printer_label, 1)
-        self.btn_printer = QPushButton("Dọn cổng COM thừa...")
+        self.btn_printer = mark_danger(QPushButton("Dọn cổng COM thừa..."))
         self.btn_printer.setToolTip("Xóa các cổng COMn: không còn thiết bị khỏi danh sách; khởi động lại dịch vụ in")
         self.btn_printer.clicked.connect(self.clean_printer_ports)
         self.btn_printer.setEnabled(False)
